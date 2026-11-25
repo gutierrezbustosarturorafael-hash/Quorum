@@ -15,6 +15,7 @@ const uploadBudget = require('../middleware/uploadBudget');
 const { withUploadedFileCleanup } = require('../utils/uploadFiles');
 const {
   registerValidation,
+  companyUpdateValidation,
   loginValidation,
   accountSelectionValidation,
   accountUnificationValidation,
@@ -47,7 +48,7 @@ router.get('/empresa/exportar-texto', authMiddleware, EmpresaController.exportCo
 router.post('/empresa/codigo-invitacion', authMiddleware, EmpresaController.generateCompanyInviteCode);
 router.put('/empresa/convocatorias/smtp', authMiddleware, EmpresaController.saveCompanySmtp);
 router.delete('/empresa/convocatorias/smtp', authMiddleware, EmpresaController.deleteCompanySmtp);
-router.put('/empresa', authMiddleware, EmpresaController.updateEmpresa);
+router.put('/empresa', authMiddleware, companyUpdateValidation, EmpresaController.updateEmpresa);
 router.put('/foda', authMiddleware, EmpresaController.updateFODA);
 router.post('/empresa/plan-estrategico', authMiddleware, resourceLimits('upload', 20), uploadBudget, strategicPlanUpload.single('archivo'), withUploadedFileCleanup(EmpresaController.uploadStrategicPlan));
 router.post('/empresa/empleados', authMiddleware, EmpresaController.createEmployee);

@@ -40,6 +40,17 @@ const registerValidation = [
   handleValidation
 ];
 
+const companyUpdateValidation = [
+  body('tipoPersona').optional().isIn(['fisica', 'moral']).withMessage('El tipo de persona no es válido'),
+  body('razonSocial').optional().isString().trim().isLength({ min: 2, max: 200 }).withMessage('La razón social no es válida'),
+  body('rfc').optional().isString().trim().matches(/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/i).withMessage('El RFC no tiene un formato válido'),
+  body('domicilioFiscal').optional().isString().trim().isLength({ min: 5, max: 500 }).withMessage('El domicilio fiscal no es válido'),
+  body('regimenFiscal').optional().isString().trim().isLength({ min: 2, max: 160 }).withMessage('El régimen fiscal no es válido'),
+  body('representanteLegal').optional().isString().trim().isLength({ min: 2, max: 160 }).withMessage('El representante legal no es válido'),
+  body('telefonoContacto').optional().isString().trim().matches(/^[0-9+() -]{8,20}$/).withMessage('El teléfono no es válido'),
+  handleValidation
+];
+
 const loginValidation = [
   body('email').isEmail().normalizeEmail().withMessage('El correo no es válido'),
   body('password').isString().isLength({ min: 1, max: 128 }).withMessage('La contraseña no es válida'),
@@ -88,6 +99,7 @@ const updateTextValidation = [
 
 module.exports = {
   registerValidation,
+  companyUpdateValidation,
   loginValidation,
   accountSelectionValidation,
   accountUnificationValidation,

@@ -1214,9 +1214,12 @@ class EmpresaController {
       const validationMessage = error.name === 'ValidationError'
         ? Object.values(error.errors).map(detail => detail.message).join(' ')
         : null;
-      res.status(error.statusCode || 500).json({
+      const duplicateRfc = error.code === 11000 && (error.keyPattern?.rfc || error.keyValue?.rfc);
+      res.status(error.statusCode || (error.code === 11000 ? 409 : 500)).json({
         success: false,
-        message: error.statusCode
+        message: duplicateRfc
+          ? 'El RFC ya está registrado en otra empresa.'
+          : error.statusCode
           ? error.message
           : validationMessage || 'Error al actualizar la información de la empresa.'
       });

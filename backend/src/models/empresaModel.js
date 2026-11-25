@@ -2321,7 +2321,7 @@ class EmpresaModel {
         data.directivos = directivos;
       }
 
-      const campos = ['nombre', 'razonSocial', 'rfc', 'domicilioFiscal', 'regimenFiscal', 'mision', 'vision', 'valores', 'estrategias', 'metas', 'indicadores', 'departamentos', 'directivos'];
+      const campos = ['nombre', 'tipoPersona', 'razonSocial', 'rfc', 'domicilioFiscal', 'regimenFiscal', 'representanteLegal', 'telefonoContacto', 'mision', 'vision', 'valores', 'estrategias', 'metas', 'indicadores', 'departamentos', 'directivos'];
       campos.forEach(campo => {
         if (data[campo] !== undefined) empresa[campo] = data[campo];
       });
