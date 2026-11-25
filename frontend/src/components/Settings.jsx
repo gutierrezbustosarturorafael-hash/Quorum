@@ -604,7 +604,7 @@ const Settings = ({
             <>
               <Button
                 as="a"
-                href={`/empleados/${companyId}`}
+                href={`/colaboradores/${companyId}`}
                 target="_blank"
                 rel="noreferrer"
                 variant="outline-primary"
@@ -612,7 +612,7 @@ const Settings = ({
                 Abrir portal de colaboradores
               </Button>
               <span className="small text-muted">
-                Enlace para compartir: <a href={`/empleados/${companyId}`} target="_blank" rel="noreferrer">Portal de colaboradores</a>
+                Enlace para compartir: <a href={`/colaboradores/${companyId}`} target="_blank" rel="noreferrer">Portal de colaboradores</a>
               </span>
             </>
           ) : (

@@ -28,11 +28,20 @@ function App() {
       .forEach(key => sessionStorage.removeItem(key));
   }, []);
 
-  const employeeRoute = window.location.pathname.match(/^\/empleados(?:\/([^/]+))?\/?$/);
-  if (employeeRoute) {
+  const legacyCollaboratorPath = window.location.pathname.replace(/^\/empleados(?=\/|$)/, '/colaboradores');
+  if (legacyCollaboratorPath !== window.location.pathname) {
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${legacyCollaboratorPath}${window.location.search}${window.location.hash}`
+    );
+  }
+
+  const collaboratorRoute = window.location.pathname.match(/^\/colaboradores(?:\/([^/]+))?\/?$/);
+  if (collaboratorRoute) {
     return (
       <Suspense fallback={<LoadingFallback />}>
-        <EmployeePortal companyId={employeeRoute[1] || ''} />
+        <EmployeePortal companyId={collaboratorRoute[1] || ''} />
       </Suspense>
     );
   }
@@ -180,12 +189,26 @@ function OrganizerApp() {
   const handleAuth = async (data) => {
     try {
       let response;
-      if (authMode === 'registro') {
+      if (data.action === 'select') {
+        response = await ApiService.selectLoginAccount(
+          data.email,
+          data.selectionToken,
+          data.role,
+          data.membershipId
+        );
+      } else if (data.action === 'unify') {
+        return await ApiService.unifyAccounts(data);
+      } else if (authMode === 'registro') {
         response = await ApiService.register(data);
       } else {
         response = await ApiService.login(data.email, data.password);
       }
       if (response.success) {
+        if (response.requiresSelection || response.requiresAccountLinking) return response;
+        if (response.role === 'employee') {
+          window.location.assign(`/colaboradores/${response.empresaId}`);
+          return response;
+        }
         if (!await loadData()) {
           throw new Error('No se pudo cargar la sesión. Intenta iniciar sesión de nuevo.');
         }
@@ -364,7 +387,7 @@ function OrganizerApp() {
             </div>
             <div className="mt-4">
               <p className="text-muted mb-2">¿Eres colaborador?</p>
-              <Button as="a" href="/empleados" variant="outline-primary">
+              <Button as="a" href="/colaboradores" variant="outline-primary">
                 Haz clic aquí para entrar
               </Button>
             </div>

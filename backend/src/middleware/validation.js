@@ -43,6 +43,25 @@ const registerValidation = [
 const loginValidation = [
   body('email').isEmail().normalizeEmail().withMessage('El correo no es válido'),
   body('password').isString().isLength({ min: 1, max: 128 }).withMessage('La contraseña no es válida'),
+  body('empresaId').optional().isMongoId().withMessage('La empresa seleccionada no es válida'),
+  handleValidation
+];
+
+const accountSelectionValidation = [
+  body('email').isEmail().normalizeEmail().withMessage('El correo no es válido'),
+  body('selectionToken').isString().isLength({ min: 1, max: 2048 }).withMessage('La selección no es válida'),
+  body('role').isIn(['company', 'employee']).withMessage('El perfil seleccionado no es válido'),
+  body('membershipId').isMongoId().withMessage('El perfil seleccionado no es válido'),
+  handleValidation
+];
+
+const accountUnificationValidation = [
+  body('email').isEmail().normalizeEmail().withMessage('El correo no es válido'),
+  body('organizerPassword').isString().isLength({ min: 1, max: 128 }).withMessage('La contraseña organizadora no es válida'),
+  body('employeePassword').isString().isLength({ min: 1, max: 128 }).withMessage('La contraseña de colaborador no es válida'),
+  body('newPassword').isString().isLength({ min: 8, max: 128 }).withMessage('La nueva contraseña debe tener entre 8 y 128 caracteres'),
+  body('confirmPassword').custom((value, { req }) => value === req.body.newPassword)
+    .withMessage('La confirmación no coincide con la nueva contraseña'),
   handleValidation
 ];
 
@@ -70,6 +89,8 @@ const updateTextValidation = [
 module.exports = {
   registerValidation,
   loginValidation,
+  accountSelectionValidation,
+  accountUnificationValidation,
   reunionValidation,
   updateTextValidation
 };

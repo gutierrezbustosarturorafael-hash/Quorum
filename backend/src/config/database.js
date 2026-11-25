@@ -28,6 +28,7 @@ const connectDB = async () => {
       minPoolSize: readNonNegativeInteger('MONGODB_MIN_POOL_SIZE', 0),
       retryWrites: true
     });
+    await require('../services/employeeIdentityMigration').migrateEmployeeIdentities();
     await initializeAuthSecurity();
     await require('../services/sessions').initializeSessions();
     await require('../middleware/uploadBudget').initialize();

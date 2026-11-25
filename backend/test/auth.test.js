@@ -105,3 +105,172 @@ test('wrong bootstrap key never resets failures or claims an administrator', asy
   assert.equal(reset.mock.callCount(), 0);
   assert.equal(limit.mock.callCount(), 1);
 });
+
+test('unified login offers every authorized company and role without issuing a session early', async () => {
+  const identityId = new mongoose.Types.ObjectId();
+  const companyId = new mongoose.Types.ObjectId();
+  const employeeCompanyId = new mongoose.Types.ObjectId();
+  mock.method(EmpresaModel, 'getEmployeeIdentityForLogin', async (email, password) => {
+    assert.equal(email, 'person@example.com');
+    assert.equal(password, 'valid-password');
+    return {
+    identity: { _id: identityId, email: 'person@example.com', passwordHash: 'shared-hash' },
+    memberships: [
+      { id: new mongoose.Types.ObjectId(), role: 'company', empresaId: companyId, companyName: 'Empresa A' },
+      { id: new mongoose.Types.ObjectId(), role: 'employee', empresaId: employeeCompanyId, companyName: 'Empresa B', profileComplete: false, missingProfileFields: ['departamento'] }
+    ]
+    };
+  });
+  mock.method(authSecurity, 'resetLoginFailures', async () => {});
+  mock.method(sessions, 'createAccountSelectionToken', () => 'signed-selection');
+  const issueSession = mock.method(sessions, 'issueSession', async () => 'role-session');
+  const res = response();
+  await Controller.login({
+    body: { email: 'person@example.com', password: 'valid-password' }
+  }, res);
+  assert.equal(res.body.requiresSelection, true);
+  assert.equal(res.body.selectionToken, 'signed-selection');
+  assert.deepEqual(res.body.options.map(option => [option.companyName, option.role]), [
+    ['Empresa A', 'company'],
+    ['Empresa B', 'employee']
+  ]);
+  assert.equal(res.cookies.length, 0);
+  assert.equal(issueSession.mock.callCount(), 0);
+});
+
+test('account selection rechecks the linked membership and issues its scoped session', async () => {
+  const identityId = new mongoose.Types.ObjectId();
+  const companyId = new mongoose.Types.ObjectId();
+  const membershipId = new mongoose.Types.ObjectId();
+  const identity = { _id: identityId, email: 'person@example.com', passwordHash: 'shared-hash' };
+  mock.method(sessions, 'verifyAccountSelectionToken', () => ({
+    identityId: String(identityId),
+    email: identity.email
+  }));
+  mock.method(EmpresaModel, 'getLoginMembership', async (...args) => {
+    assert.deepEqual(args, [String(identityId), 'employee', String(membershipId)]);
+    return {
+      id: membershipId,
+      role: 'employee',
+      empresaId: companyId,
+      companyName: 'Empresa B',
+      profileComplete: false,
+      missingProfileFields: ['departamento']
+    };
+  });
+  mock.method(mongoose.model('EmpleadoCuenta'), 'findById', () => ({
+    select() { return this; },
+    lean: async () => identity
+  }));
+  const issueSession = mock.method(sessions, 'issueSession', async () => 'employee-session');
+  const res = response();
+  await Controller.selectLoginAccount({
+    body: {
+      email: identity.email,
+      selectionToken: 'signed-selection',
+      role: 'employee',
+      membershipId: String(membershipId)
+    }
+  }, res);
+  assert.equal(res.body.empresaId, companyId);
+  assert.equal(res.body.role, 'employee');
+  assert.equal(res.body.profileComplete, false);
+  assert.equal(issueSession.mock.callCount(), 1);
+  assert.equal(issueSession.mock.calls[0].arguments[0], 'employee');
+  assert.equal(issueSession.mock.calls[0].arguments[1].identityId, identityId);
+  assert.equal(String(issueSession.mock.calls[0].arguments[1].empresaId), String(companyId));
+  assert.equal(issueSession.mock.calls[0].arguments[3], 'shared-hash');
+  assert.equal(res.cookies.length, 1);
+});
+
+test('a linked organizer profile receives a company-scoped session only after selection', async () => {
+  const identityId = new mongoose.Types.ObjectId();
+  const companyId = new mongoose.Types.ObjectId();
+  const membershipId = new mongoose.Types.ObjectId();
+  const identity = { _id: identityId, email: 'person@example.com', passwordHash: 'shared-hash' };
+  mock.method(sessions, 'verifyAccountSelectionToken', () => ({
+    identityId: String(identityId),
+    email: identity.email
+  }));
+  mock.method(EmpresaModel, 'getLoginMembership', async (...args) => {
+    assert.deepEqual(args, [String(identityId), 'company', String(membershipId)]);
+    return { id: membershipId, role: 'company', empresaId: companyId, companyName: 'Empresa A' };
+  });
+  mock.method(mongoose.model('EmpleadoCuenta'), 'findById', () => ({
+    select() { return this; },
+    lean: async () => identity
+  }));
+  const issueSession = mock.method(sessions, 'issueSession', async () => 'company-session');
+  const res = response();
+  await Controller.selectLoginAccount({
+    body: {
+      email: identity.email,
+      selectionToken: 'signed-selection',
+      role: 'company',
+      membershipId: String(membershipId)
+    }
+  }, res);
+
+  assert.equal(res.body.role, 'company');
+  assert.equal(res.body.empresaId, companyId);
+  assert.equal(issueSession.mock.calls[0].arguments[0], 'company');
+  assert.equal(issueSession.mock.calls[0].arguments[1].usuarioId, membershipId);
+  assert.equal(String(issueSession.mock.calls[0].arguments[1].empresaId), String(companyId));
+});
+
+test('company-specific collaborator links cannot silently open a different company', async () => {
+  const identityId = new mongoose.Types.ObjectId();
+  const linkedCompanyId = new mongoose.Types.ObjectId();
+  mock.method(EmpresaModel, 'getEmployeeIdentityForLogin', async () => ({
+    identity: { _id: identityId, email: 'person@example.com', passwordHash: 'shared-hash' },
+    memberships: [{
+      id: new mongoose.Types.ObjectId(),
+      role: 'employee',
+      empresaId: linkedCompanyId,
+      companyName: 'Empresa A'
+    }]
+  }));
+  const issueSession = mock.method(sessions, 'issueSession', async () => 'employee-session');
+  const res = response();
+  await Controller.employeeAccountLogin({
+    body: {
+      email: 'person@example.com',
+      password: 'valid-password',
+      empresaId: String(new mongoose.Types.ObjectId())
+    }
+  }, res);
+
+  assert.equal(res.statusCode, 403);
+  assert.equal(issueSession.mock.callCount(), 0);
+});
+
+test('switching employee companies only issues sessions for linked memberships', async () => {
+  const identityId = new mongoose.Types.ObjectId();
+  const companyId = new mongoose.Types.ObjectId();
+  const membershipId = new mongoose.Types.ObjectId();
+  mock.method(EmpresaModel, 'getEmployeeMembership', async (requestedIdentityId, requestedCompanyId) => (
+    String(requestedIdentityId) === String(identityId) && String(requestedCompanyId) === String(companyId)
+      ? { id: membershipId, empresaId: companyId }
+      : null
+  ));
+  const issueSession = mock.method(sessions, 'issueSession', async () => 'switched-session');
+  const req = {
+    body: { empresaId: String(companyId) },
+    user: { identityId: String(identityId), email: 'person@example.com' }
+  };
+  const res = response();
+  await Controller.switchEmployeeCompany(req, res);
+  assert.equal(res.body.empresaId, companyId);
+  assert.equal(res.cookies.length, 1);
+  assert.equal(issueSession.mock.calls[0].arguments[1].employeeId, membershipId);
+  assert.equal(String(issueSession.mock.calls[0].arguments[1].identityId), String(identityId));
+
+  const denied = response();
+  await Controller.switchEmployeeCompany({
+    ...req,
+    body: { empresaId: new mongoose.Types.ObjectId().toString() }
+  }, denied);
+  assert.equal(denied.statusCode, 403);
+  assert.equal(denied.cookies.length, 0);
+  assert.equal(issueSession.mock.callCount(), 1);
+});

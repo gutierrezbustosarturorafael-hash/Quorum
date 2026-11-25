@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const { MEETING_STATUSES, normalizeMeetingStatus } = require('../utils/meetingStatus');
 const { encryptPassword, decryptPassword } = require('../utils/smtpCredentials');
 
@@ -194,8 +195,14 @@ const usuarioSchema = new mongoose.Schema({
   empresaId: { type: mongoose.Schema.Types.ObjectId, ref: 'Empresa', required: true },
   email: { type: String, required: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true },
+  identityId: { type: mongoose.Schema.Types.ObjectId, ref: 'EmpleadoCuenta', default: null },
   termsAcceptedAt: { type: Date },
   termsVersion: { type: String, default: '' }
+}, { timestamps: true });
+
+const empleadoCuentaSchema = new mongoose.Schema({
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  passwordHash: { type: String, required: true }
 }, { timestamps: true });
 
 const administradorConfigSchema = new mongoose.Schema({
@@ -206,9 +213,9 @@ const administradorConfigSchema = new mongoose.Schema({
 const empleadoSchema = new mongoose.Schema({
   empresaId: { type: mongoose.Schema.Types.ObjectId, ref: 'Empresa', required: true, index: true },
   nombre: { type: String, default: '', trim: true },
-  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  passwordHash: { type: String, default: null },
-  tieneCuenta: { type: Boolean, default: true },
+  email: { type: String, required: true, lowercase: true, trim: true },
+  identityId: { type: mongoose.Schema.Types.ObjectId, ref: 'EmpleadoCuenta', default: null },
+  tieneCuenta: { type: Boolean, default: false },
   rol: { type: String, enum: ['trabajador', 'directivo', ''], default: '' },
   area: { type: String, default: '', trim: true },
   areasACargo: { type: [String], default: [] },
@@ -273,6 +280,9 @@ empresaSchema.pre('validate', function preventOversizedDocument() {
 
 // Índices
 usuarioSchema.index({ email: 1 }, { unique: true });
+usuarioSchema.index({ identityId: 1 });
+empleadoSchema.index({ empresaId: 1, email: 1 }, { unique: true });
+empleadoSchema.index({ identityId: 1, tieneCuenta: 1 });
 empresaSchema.index({ nombre: 1 });
 empresaSchema.index({ 'verificacion.estado': 1, createdAt: -1 });
 reunionSchema.add({ empresaId: { type: mongoose.Schema.Types.ObjectId, ref: 'Empresa', required: true, index: true } });
@@ -291,6 +301,7 @@ for (const schema of [reunionSchema, seguimientoSchema]) {
 const Empresa = mongoose.model('Empresa', empresaSchema);
 const Reunion = mongoose.model('Reunion', reunionSchema);
 const Usuario = mongoose.model('Usuario', usuarioSchema);
+const EmpleadoCuenta = mongoose.models.EmpleadoCuenta || mongoose.model('EmpleadoCuenta', empleadoCuentaSchema);
 const AdministradorConfig = mongoose.model('AdministradorConfig', administradorConfigSchema);
 const Empleado = mongoose.model('Empleado', empleadoSchema);
 const ReunionPersonalEmpleado = mongoose.model('ReunionPersonalEmpleado', reunionPersonalEmpleadoSchema);
@@ -298,6 +309,7 @@ const IndicadorPersonalEmpleado = mongoose.model('IndicadorPersonalEmpleado', in
 
 
 const normalizeArea = value => String(value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const normalizeCronograma = (data = []) => {
   if (!Array.isArray(data) || !data.length) return [];
@@ -548,7 +560,7 @@ class EmpresaModel {
       empresaId,
       _id: { $ne: employeeProfile._id }
     })
-      .select('_id nombre email rol area subarea tieneCuenta passwordHash asignacionConfirmada')
+      .select('_id nombre email rol area subarea tieneCuenta asignacionConfirmada')
       .lean();
     const managedEmployees = employees.filter(employee =>
       !employee.area
@@ -584,7 +596,7 @@ class EmpresaModel {
         rol: employee.rol,
         area: employee.area,
         subarea: employee.subarea,
-        tieneCuenta: Boolean(employee.passwordHash),
+        tieneCuenta: Boolean(employee.tieneCuenta),
         asignacionPendiente: employee.asignacionConfirmada === false,
         indicadores: objectivesByEmployee.get(employeeId) || []
       };
@@ -644,12 +656,8 @@ class EmpresaModel {
       }
     }
 
-    let employee = await Empleado.findOne({ email });
-    if (employee && String(employee.empresaId) !== String(empresaId)) {
-      const error = new Error('Ese correo ya está vinculado a otra empresa.');
-      error.statusCode = 409;
-      throw error;
-    }
+    let employee = await Empleado.findOne({ empresaId, email });
+    const identity = await EmpleadoCuenta.findOne({ email }).select('_id').lean();
     if (employee?.rol === 'directivo') {
       const error = new Error('Ese correo pertenece a un directivo. Pide al organizador que gestione su asignación.');
       error.statusCode = 409;
@@ -663,7 +671,14 @@ class EmpresaModel {
       throw error;
     }
     if (!employee) {
-      employee = new Empleado({ empresaId, email, passwordHash: null, tieneCuenta: false });
+      employee = new Empleado({
+        empresaId,
+        email,
+        identityId: identity?._id || null,
+        tieneCuenta: Boolean(identity)
+      });
+    } else if (identity) {
+      employee.identityId = identity._id;
     }
     employee.nombre = name;
     employee.rol = 'trabajador';
@@ -677,21 +692,21 @@ class EmpresaModel {
     employee.liderazgoConfirmado = true;
     employee.jefaturaConfirmada = true;
     employee.asignacionConfirmada = true;
-    employee.tieneCuenta = Boolean(employee.passwordHash);
+    employee.tieneCuenta = Boolean(employee.identityId);
     await employee.save();
     await IndicadorPersonalEmpleado.updateMany(
       { empresaId, empleadoId: employee._id },
       { $set: { area } }
     );
     const profileData = await this.getEmpleadoProfile(empresaId, employee._id);
-    return { ...profileData, tieneCuenta: Boolean(employee.passwordHash) };
+    return { ...profileData, tieneCuenta: Boolean(employee.tieneCuenta) };
   }
 
   static async getCompanyOrganizationChart(empresaId) {
     const company = await Empresa.findById(empresaId).select('departamentos directivos').lean();
     if (!company) return [];
     const employees = await Empleado.find({ empresaId })
-      .select('nombre email rol area areasACargo subarea esJefeDepartamento esJefeEmpresa subareas tieneCuenta passwordHash asignacionConfirmada')
+      .select('nombre email rol area areasACargo subarea esJefeDepartamento esJefeEmpresa subareas tieneCuenta asignacionConfirmada')
       .sort({ nombre: 1 })
       .lean();
     const registeredDirectors = (company.directivos || [])
@@ -864,16 +879,33 @@ class EmpresaModel {
         foda,
       });
 
-      await empresa.save();
-
       if (data.email && data.passwordHash) {
+        let identity = data.identityId
+          ? await EmpleadoCuenta.findById(data.identityId)
+          : await EmpleadoCuenta.findOne({ email: String(data.email).trim().toLowerCase() });
+        if (data.identityId && !identity) {
+          throw new Error('No se encontró la identidad de acceso vinculada a la empresa.');
+        }
+        if (identity && identity.email !== String(data.email).trim().toLowerCase()) {
+          throw new Error('La identidad de acceso no corresponde al correo de la empresa.');
+        }
+        if (!identity) {
+          identity = await EmpleadoCuenta.create({
+            email: String(data.email).trim().toLowerCase(),
+            passwordHash: data.passwordHash
+          });
+        }
+        await empresa.save();
         await Usuario.create({
           empresaId: empresa._id,
           email: String(data.email).trim().toLowerCase(),
           passwordHash: data.passwordHash,
+          identityId: identity._id,
           termsAcceptedAt: data.termsAcceptedAt,
           termsVersion: data.termsVersion
         });
+      } else {
+        await empresa.save();
       }
 
       return { id: empresa._id, success: true };
@@ -938,10 +970,7 @@ class EmpresaModel {
       throw error;
     }
 
-    const empleados = await Empleado.find({
-      empresaId,
-      passwordHash: { $exists: true, $nin: [null, ''] }
-    })
+    const empleados = await Empleado.find({ empresaId, tieneCuenta: true })
       .select('nombre email rol area subarea telefono trabajadoresACargo dirigeSubareas subareas esJefeDepartamento esJefeEmpresa')
       .sort({ nombre: 1 })
       .lean();
@@ -1037,7 +1066,7 @@ class EmpresaModel {
     };
   }
 
-  static async registerEmpleado({ companyCode, nombre, email, passwordHash, area, subarea, verifiedCompanyAccountId }) {
+  static async registerEmpleado({ companyCode, nombre, email, password, area, subarea, verifiedCompanyAccountId }) {
     const empresa = await Empresa.findOne({ codigoInvitacion: String(companyCode || '').trim().toUpperCase() })
       .select('_id departamentos directivos verificacion.estado');
     if (!empresa) {
@@ -1080,23 +1109,18 @@ class EmpresaModel {
       throw error;
     }
     const normalizedEmail = String(email).trim().toLowerCase();
-    const existingEmployee = await Empleado.findOne({ email: normalizedEmail });
+    const existingEmployee = await Empleado.findOne({ empresaId: empresa._id, email: normalizedEmail });
     const manualDirector = empresa.directivos.find(
       directivo => String(directivo.email || '').trim().toLowerCase() === normalizedEmail
     );
-    if (manualDirector && !existingEmployee?.passwordHash) {
+    if (manualDirector && !existingEmployee?.identityId) {
       const error = new Error('Esta cuenta directiva fue asignada por la empresa y no puede reclamarse desde el registro público. Pide al organizador que habilite tu acceso.');
       error.statusCode = 403;
       error.code = 'DIRECTOR_ACCOUNT_REQUIRES_ORGANIZER';
       throw error;
     }
     if (existingEmployee) {
-      if (String(existingEmployee.empresaId) !== String(empresa._id)) {
-        const error = new Error('Este correo ya está vinculado a otra empresa. Usa el correo que registró tu empresa.');
-        error.statusCode = 409;
-        throw error;
-      }
-      if (existingEmployee.passwordHash) {
+      if (existingEmployee.identityId || existingEmployee.tieneCuenta) {
         const error = new Error('Ya existe una cuenta de colaborador con este correo. Inicia sesión para continuar.');
         error.statusCode = 409;
         error.code = 'EMPLOYEE_ACCOUNT_EXISTS';
@@ -1108,43 +1132,53 @@ class EmpresaModel {
         error.code = 'EMPLOYEE_ACCOUNT_REQUIRES_ORGANIZER';
         throw error;
       }
-      existingEmployee.passwordHash = passwordHash;
-      existingEmployee.tieneCuenta = true;
-      existingEmployee.nombre = String(nombre || existingEmployee.nombre).trim();
-      if (existingEmployee.asignacionConfirmada === false) {
-        existingEmployee.area = selectedArea;
-        existingEmployee.subarea = selectedSubarea;
-      }
-      await existingEmployee.save();
-      const linkedDirector = empresa.directivos.find(
-        directivo => String(directivo.email || '').trim().toLowerCase() === normalizedEmail
-      );
-      if (linkedDirector) {
-        linkedDirector.empleadoId = existingEmployee._id;
-        linkedDirector.tieneCuenta = true;
-        await empresa.save();
-      }
-      return {
-        id: existingEmployee._id,
-        empresaId: empresa._id,
-        departamentos: empresa.departamentos || [],
-        subareasPorDepartamento,
-        profileComplete: Boolean(existingEmployee.asignacionConfirmada !== false
-          && existingEmployee.liderazgoConfirmado
-          && existingEmployee.jefaturaConfirmada)
-      };
     }
-    const existingCompanyAccount = await Usuario.findOne({ email: String(email).trim().toLowerCase() }).select('empresaId');
-    if (existingCompanyAccount && String(existingCompanyAccount.empresaId) !== String(empresa._id)) {
-      const error = new Error('Este correo ya está asociado a una cuenta organizadora de otra empresa. Usa un correo distinto para el perfil de colaborador.');
-      error.statusCode = 409;
-      throw error;
+
+    let identity = await EmpleadoCuenta.findOne({ email: normalizedEmail });
+    if (identity) {
+      if (!await bcrypt.compare(String(password), identity.passwordHash)) {
+        const error = new Error('La contraseña no coincide con la cuenta de colaborador existente.');
+        error.statusCode = 401;
+        throw error;
+      }
+    } else {
+      const companyAccount = await Usuario.findOne({ email: normalizedEmail })
+        .select('_id identityId passwordHash');
+      if (companyAccount) {
+        if (companyAccount.identityId) {
+          const error = new Error('La identidad organizadora está temporalmente incompleta. Contacta al responsable de Quorum.');
+          error.statusCode = 409;
+          throw error;
+        }
+        if (!await bcrypt.compare(String(password), companyAccount.passwordHash)) {
+          const error = new Error('La contraseña no coincide con tu cuenta existente.');
+          error.statusCode = 401;
+          throw error;
+        }
+        identity = await EmpleadoCuenta.create({
+          email: normalizedEmail,
+          passwordHash: companyAccount.passwordHash
+        });
+        companyAccount.identityId = identity._id;
+        await companyAccount.save();
+      } else {
+        try {
+          identity = await EmpleadoCuenta.create({
+            email: normalizedEmail,
+            passwordHash: await bcrypt.hash(String(password), 10)
+          });
+        } catch (error) {
+          if (error.code !== 11000) throw error;
+          identity = await EmpleadoCuenta.findOne({ email: normalizedEmail });
+          if (!identity || !await bcrypt.compare(String(password), identity.passwordHash)) throw error;
+        }
+      }
     }
-    const empleado = await Empleado.create({
+    const employeeData = {
       empresaId: empresa._id,
+      identityId: identity._id,
       nombre: String(nombre || manualDirector?.nombre || '').trim(),
       email: normalizedEmail,
-      passwordHash,
       tieneCuenta: true,
       asignacionConfirmada: Boolean(manualDirector),
       rol: manualDirector ? 'directivo' : '',
@@ -1158,9 +1192,19 @@ class EmpresaModel {
       esJefeDepartamento: Boolean(manualDirector && !manualDirector.esJefeEmpresa),
       esJefeEmpresa: Boolean(manualDirector?.esJefeEmpresa),
       liderazgoConfirmado: Boolean(manualDirector),
-      jefaturaConfirmada: Boolean(manualDirector),
-      asignacionConfirmada: Boolean(manualDirector)
-    });
+      jefaturaConfirmada: Boolean(manualDirector)
+    };
+    const empleado = existingEmployee
+      ? Object.assign(existingEmployee, employeeData)
+      : await Empleado.create(employeeData);
+    if (existingEmployee) {
+      empleado.nombre = String(nombre || empleado.nombre).trim();
+      if (empleado.asignacionConfirmada === false) {
+        empleado.area = selectedArea;
+        empleado.subarea = selectedSubarea;
+      }
+      await empleado.save();
+    }
     if (manualDirector) {
       manualDirector.empleadoId = empleado._id;
       manualDirector.tieneCuenta = true;
@@ -1169,9 +1213,12 @@ class EmpresaModel {
     return {
       id: empleado._id,
       empresaId: empresa._id,
+      identityId: identity._id,
       departamentos: empresa.departamentos || [],
       subareasPorDepartamento,
-      profileComplete: false
+      profileComplete: Boolean(empleado.asignacionConfirmada !== false
+        && empleado.liderazgoConfirmado
+        && empleado.jefaturaConfirmada)
     };
   }
 
@@ -1182,17 +1229,197 @@ class EmpresaModel {
     return { empresaId: usuario.empresaId, passwordHash: usuario.passwordHash };
   }
 
-  static async verifyEmpleado(email) {
-    const empleado = await Empleado.findOne({ email: String(email).trim().toLowerCase() });
-    if (!empleado?.passwordHash) return null;
-    const missingProfileFields = this.getMissingEmployeeProfileFields(empleado);
+  static async getEmployeeIdentity(email) {
+    return EmpleadoCuenta.findOne({ email: String(email || '').trim().toLowerCase() })
+      .select('_id email passwordHash')
+      .lean();
+  }
+
+  static async getEmployeeMembership(identityId, empresaId) {
+    const employee = await Empleado.findOne({
+      identityId,
+      empresaId,
+      tieneCuenta: true
+    }).select('_id empresaId');
+    return employee ? { id: employee._id, empresaId: employee.empresaId } : null;
+  }
+
+  static async getEmployeeIdentityForLogin(email, password) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    let identity = await EmpleadoCuenta.findOne({ email: normalizedEmail })
+      .select('_id email passwordHash')
+      .lean();
+    let companyAccount = await Usuario.findOne({ email: normalizedEmail })
+      .select('_id empresaId email passwordHash identityId')
+      .lean();
+    if (!identity && !companyAccount) return null;
+
+    if (!identity && companyAccount) {
+      if (companyAccount.identityId) {
+        const error = new Error('La identidad organizadora está temporalmente incompleta. Contacta al responsable de Quorum.');
+        error.statusCode = 409;
+        throw error;
+      }
+      if (!await bcrypt.compare(String(password || ''), companyAccount.passwordHash)) return null;
+      const created = await EmpleadoCuenta.create({
+        email: normalizedEmail,
+        passwordHash: companyAccount.passwordHash
+      });
+      identity = { _id: created._id, email: normalizedEmail, passwordHash: created.passwordHash };
+      await Usuario.updateOne(
+        { _id: companyAccount._id },
+        { $set: { identityId: identity._id } }
+      );
+      companyAccount.identityId = identity._id;
+    }
+
+    if (companyAccount && String(companyAccount.identityId || '') !== String(identity._id)) {
+      const [employeePasswordValid, companyPasswordValid] = await Promise.all([
+        bcrypt.compare(String(password || ''), identity.passwordHash),
+        bcrypt.compare(String(password || ''), companyAccount.passwordHash)
+      ]);
+      if (!employeePasswordValid && !companyPasswordValid) return null;
+      return { requiresAccountLinking: true };
+    } else if (!await bcrypt.compare(String(password || ''), identity.passwordHash)) {
+      return null;
+    }
+
+    const companies = await Empresa.find({
+      directivos: {
+        $elemMatch: {
+          email: { $regex: `^${escapeRegex(normalizedEmail)}$`, $options: 'i' },
+          tieneCuenta: { $ne: true }
+        }
+      }
+    }).select('_id directivos');
+    for (const company of companies) {
+      await this.syncManualDirectivoMembers(company);
+    }
+
+    const employees = await Empleado.find({ identityId: identity._id, tieneCuenta: true })
+      .select('_id empresaId nombre asignacionConfirmada rol esJefeEmpresa area liderazgoConfirmado jefaturaConfirmada dirigeSubareas subareas')
+      .lean();
+    const companyIds = employees.map(employee => employee.empresaId);
+    if (companyAccount) companyIds.push(companyAccount.empresaId);
+    const companiesById = new Map((await Empresa.find({ _id: { $in: companyIds } })
+      .select('_id nombre verificacion.estado')
+      .lean())
+      .map(company => [String(company._id), company]));
+
+    const memberships = employees
+      .map(employee => {
+        const company = companiesById.get(String(employee.empresaId));
+        if (!company || company.verificacion?.estado === 'suspendida') return null;
+        const missingProfileFields = this.getMissingEmployeeProfileFields(employee);
+        return {
+          id: employee._id,
+          role: 'employee',
+          empresaId: employee.empresaId,
+          companyName: company.nombre,
+          profileComplete: missingProfileFields.length === 0,
+          missingProfileFields
+        };
+      })
+      .filter(Boolean);
+    if (companyAccount) {
+      const company = companiesById.get(String(companyAccount.empresaId));
+      if (company && company.verificacion?.estado !== 'suspendida') {
+        memberships.push({
+          id: companyAccount._id,
+          role: 'company',
+          empresaId: companyAccount.empresaId,
+          companyName: company.nombre
+        });
+      }
+    }
+    memberships.sort((first, second) => first.companyName.localeCompare(second.companyName));
+
+    return { identity, memberships };
+  }
+
+  static async unifyAccountCredentials({ email, organizerPassword, employeePassword, newPassword }) {
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const [companyAccount, identity] = await Promise.all([
+      Usuario.findOne({ email: normalizedEmail }).select('_id passwordHash identityId'),
+      EmpleadoCuenta.findOne({ email: normalizedEmail }).select('_id email passwordHash')
+    ]);
+    if (!companyAccount || !identity || String(companyAccount.identityId || '') === String(identity._id)) {
+      const error = new Error('No hay dos accesos pendientes de vincular para ese correo.');
+      error.statusCode = 409;
+      throw error;
+    }
+    const [organizerPasswordValid, employeePasswordValid] = await Promise.all([
+      bcrypt.compare(String(organizerPassword || ''), companyAccount.passwordHash),
+      bcrypt.compare(String(employeePassword || ''), identity.passwordHash)
+    ]);
+    if (!organizerPasswordValid || !employeePasswordValid) {
+      const error = new Error('Una o más contraseñas actuales no son correctas.');
+      error.statusCode = 401;
+      throw error;
+    }
+
+    const passwordHash = await bcrypt.hash(String(newPassword), 10);
+    const previousIdentityId = companyAccount.identityId || null;
+    const identityUpdate = await EmpleadoCuenta.updateOne(
+      { _id: identity._id, passwordHash: identity.passwordHash },
+      { $set: { passwordHash } }
+    );
+    if (!identityUpdate.matchedCount) {
+      const error = new Error('La identidad del colaborador cambió mientras se vinculaba.');
+      error.statusCode = 409;
+      throw error;
+    }
+    try {
+      const userUpdate = await Usuario.updateOne(
+        { _id: companyAccount._id, identityId: previousIdentityId },
+        { $set: { identityId: identity._id, passwordHash } }
+      );
+      if (!userUpdate.matchedCount) {
+        const error = new Error('La cuenta cambió mientras se vinculaba. Vuelve a intentarlo.');
+        error.statusCode = 409;
+        throw error;
+      }
+    } catch (error) {
+      await EmpleadoCuenta.updateOne(
+        { _id: identity._id, passwordHash },
+        { $set: { passwordHash: identity.passwordHash } }
+      );
+      throw error;
+    }
+  }
+
+  static async getLoginMembership(identityId, role, membershipId) {
+    if (role === 'company') {
+      const user = await Usuario.findOne({ _id: membershipId, identityId }).select('empresaId');
+      if (!user) return null;
+      const company = await Empresa.findById(user.empresaId).select('_id nombre verificacion.estado').lean();
+      if (!company || company.verificacion?.estado === 'suspendida') return null;
+      return {
+        id: user._id,
+        role,
+        empresaId: user.empresaId,
+        companyName: company.nombre
+      };
+    }
+    if (role !== 'employee') return null;
+    const employee = await Empleado.findOne({
+      _id: membershipId,
+      identityId,
+      tieneCuenta: true
+    })
+      .select('_id empresaId nombre asignacionConfirmada rol esJefeEmpresa area liderazgoConfirmado jefaturaConfirmada dirigeSubareas subareas')
+      .lean();
+    if (!employee) return null;
+    const company = await Empresa.findById(employee.empresaId).select('_id nombre verificacion.estado').lean();
+    if (!company || company.verificacion?.estado === 'suspendida') return null;
+    const missingProfileFields = this.getMissingEmployeeProfileFields(employee);
     return {
-      id: empleado._id,
-      empresaId: empleado.empresaId,
-      email: empleado.email,
-      passwordHash: empleado.passwordHash,
-      missingProfileFields,
-      profileComplete: missingProfileFields.length === 0
+      id: employee._id,
+      role,
+      empresaId: employee.empresaId,
+      companyName: company.nombre,
+      profileComplete: missingProfileFields.length === 0,
+      missingProfileFields
     };
   }
 
@@ -1416,7 +1643,7 @@ class EmpresaModel {
       trabajadoresACargo: empleado.trabajadoresACargo || 0,
       subareas: empleado.dirigeSubareas ? empleado.subareas || [] : [],
       esJefeEmpresa: Boolean(empleado.esJefeEmpresa),
-      tieneCuenta: Boolean(empleado.passwordHash),
+      tieneCuenta: Boolean(empleado.tieneCuenta),
       activo: true
     };
     if (emailIndex !== -1) {
@@ -1562,8 +1789,17 @@ class EmpresaModel {
     empleado.jefaturaConfirmada = true;
     empleado.asignacionConfirmada = true;
     if (profile.passwordHash) {
-      empleado.passwordHash = profile.passwordHash;
+      const identity = await EmpleadoCuenta.findOneAndUpdate(
+        { email: empleado.email },
+        { $set: { passwordHash: profile.passwordHash } },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+      );
+      empleado.identityId = identity._id;
       empleado.tieneCuenta = true;
+      await Usuario.updateMany(
+        { identityId: identity._id },
+        { $set: { passwordHash: profile.passwordHash } }
+      );
     }
     await this.syncEmpleadoDirectivo(empleado);
     await empleado.save();
@@ -1591,7 +1827,7 @@ class EmpresaModel {
       .filter(Boolean))];
     const passwordHash = String(profile.passwordHash || '');
     if (!nombre || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-      || !['trabajador', 'directivo'].includes(rol) || !passwordHash) {
+      || !['trabajador', 'directivo'].includes(rol) || (!profile.identityId && !passwordHash)) {
       const error = new Error('Indica el nombre, un correo válido, el puesto y una contraseña inicial.');
       error.statusCode = 400;
       throw error;
@@ -1627,7 +1863,7 @@ class EmpresaModel {
       error.statusCode = 409;
       throw error;
     }
-    if (await Empleado.exists({ email })) {
+    if (await Empleado.exists({ empresaId, email })) {
       const error = new Error('Ya existe una persona con ese correo. Revisa el directorio.');
       error.statusCode = 409;
       throw error;
@@ -1639,11 +1875,33 @@ class EmpresaModel {
       error.statusCode = 400;
       throw error;
     }
+    let identity = profile.identityId
+      ? await EmpleadoCuenta.findById(profile.identityId)
+      : await EmpleadoCuenta.findOne({ email });
+    if (identity && identity.email !== email) {
+      const error = new Error('La cuenta no corresponde al correo indicado.');
+      error.statusCode = 409;
+      throw error;
+    }
+    if (identity && !profile.identityId) {
+      const error = new Error('Ese correo ya tiene una cuenta. La persona debe vincularse con su contraseña actual.');
+      error.statusCode = 409;
+      throw error;
+    }
+    if (!identity) {
+      const passwordHash = String(profile.passwordHash || '');
+      if (!passwordHash) {
+        const error = new Error('La cuenta necesita una contraseña inicial.');
+        error.statusCode = 400;
+        throw error;
+      }
+      identity = await EmpleadoCuenta.create({ email, passwordHash });
+    }
     const empleado = await Empleado.create({
       empresaId,
       nombre,
       email,
-      passwordHash,
+      identityId: identity._id,
       tieneCuenta: true,
       rol,
       area,
@@ -1681,7 +1939,7 @@ class EmpresaModel {
   }
 
   static async deleteEmpleado(empresaId, empleadoId) {
-    const empleado = await Empleado.findOne({ _id: empleadoId, empresaId }).select('_id email');
+    const empleado = await Empleado.findOne({ _id: empleadoId, empresaId }).select('_id email identityId');
     if (!empleado) {
       const error = new Error('No se encontró a esa persona en el directorio de la empresa.');
       error.statusCode = 404;
@@ -1701,18 +1959,19 @@ class EmpresaModel {
       )
     ]);
     await Empleado.deleteOne({ _id: empleado._id, empresaId });
+    if (empleado.identityId && !await Empleado.exists({ identityId: empleado.identityId })
+      && !await Usuario.exists({ identityId: empleado.identityId })) {
+      await EmpleadoCuenta.deleteOne({ _id: empleado.identityId });
+    }
     return { id: empleado._id };
   }
 
   static async getEmpleadoDirectory(empresaId) {
     const empleados = await Empleado.find({ empresaId })
-      .select('nombre email passwordHash tieneCuenta rol area areasACargo subarea telefono trabajadoresACargo dirigeSubareas subareas esJefeDepartamento esJefeEmpresa liderazgoConfirmado jefaturaConfirmada asignacionConfirmada createdAt')
+      .select('nombre email tieneCuenta rol area areasACargo subarea telefono trabajadoresACargo dirigeSubareas subareas esJefeDepartamento esJefeEmpresa liderazgoConfirmado jefaturaConfirmada asignacionConfirmada createdAt')
       .sort({ nombre: 1 })
       .lean();
-    return empleados.map(({ passwordHash, ...empleado }) => ({
-      ...empleado,
-      tieneCuenta: Boolean(passwordHash)
-    }));
+    return empleados;
   }
 
   static async syncManualDirectivoMembers(empresa) {
@@ -1728,13 +1987,19 @@ class EmpresaModel {
 
     for (const directivo of manualDirectivos) {
       const email = String(directivo.email || '').trim().toLowerCase();
-      let empleado = await Empleado.findOne({ email });
-      if (empleado && String(empleado.empresaId) !== String(empresa._id)) {
-        const error = new Error(`El correo ${email} ya está vinculado a otra empresa y no puede agregarse como directivo.`);
-        error.statusCode = 409;
-        throw error;
+      let empleado = await Empleado.findOne({ empresaId: empresa._id, email });
+      const identity = await EmpleadoCuenta.findOne({ email }).select('_id').lean();
+      if (!empleado) {
+        empleado = new Empleado({
+          empresaId: empresa._id,
+          email,
+          identityId: identity?._id || null,
+          tieneCuenta: Boolean(identity)
+        });
+      } else if (identity) {
+        empleado.identityId = identity._id;
       }
-      if (empleado?.tieneCuenta || empleado?.passwordHash) {
+      if (empleado.identityId) {
         empleado.nombre = String(directivo.nombre || empleado.nombre).trim();
         empleado.rol = 'directivo';
         empleado.area = String(directivo.area || '').trim();
@@ -1753,9 +2018,6 @@ class EmpresaModel {
         directivo.empleadoId = empleado._id;
         directivo.tieneCuenta = true;
         continue;
-      }
-      if (!empleado) {
-        empleado = new Empleado({ empresaId: empresa._id, email, passwordHash: null });
       }
       empleado.empresaId = empresa._id;
       empleado.nombre = String(directivo.nombre || '').trim();
@@ -1782,13 +2044,9 @@ class EmpresaModel {
   static async validateManualDirectivoMembers(empresa, manualEmails = (empresa.directivos || [])
     .filter(directivo => !directivo.tieneCuenta)
     .map(directivo => String(directivo.email || '').trim().toLowerCase())) {
-    if (!manualEmails.length) return;
-    const conflictingEmployee = await Empleado.findOne({
-      email: { $in: manualEmails },
-      empresaId: { $ne: empresa._id }
-    }).select('email').lean();
-    if (conflictingEmployee) {
-      const error = new Error(`El correo ${conflictingEmployee.email} ya está vinculado a otra empresa y no puede agregarse como directivo.`);
+    const duplicateEmail = manualEmails.find((email, index) => manualEmails.indexOf(email) !== index);
+    if (duplicateEmail) {
+      const error = new Error(`El correo ${duplicateEmail} aparece más de una vez en los directivos de esta empresa.`);
       error.statusCode = 409;
       throw error;
     }

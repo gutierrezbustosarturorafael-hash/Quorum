@@ -30,4 +30,50 @@ describe('cookie session API', () => {
     expect(options.credentials).toBe('include');
     expect(options.body.get('archivo')).toBe(file);
   });
+  it('sends the selected company when logging in with a shared employee identity', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    await ApiService.employeeAccountLogin('person@example.com', 'password123', 'company-id');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      email: 'person@example.com',
+      password: 'password123',
+      empresaId: 'company-id'
+    });
+  });
+  it('selects a signed-in role and submits verified account-link credentials', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    await ApiService.selectLoginAccount('person@example.com', 'signed-token', 'company', 'membership-id');
+    await ApiService.unifyAccounts({
+      action: 'unify',
+      email: 'person@example.com',
+      organizerPassword: 'organizer-old',
+      employeePassword: 'employee-old',
+      newPassword: 'new-password',
+      confirmPassword: 'new-password'
+    });
+    expect(fetch.mock.calls[0][0]).toContain('/login/select');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+      email: 'person@example.com',
+      selectionToken: 'signed-token',
+      role: 'company',
+      membershipId: 'membership-id'
+    });
+    expect(fetch.mock.calls[1][0]).toContain('/account/unify');
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+      email: 'person@example.com',
+      organizerPassword: 'organizer-old',
+      employeePassword: 'employee-old',
+      newPassword: 'new-password',
+      confirmPassword: 'new-password'
+    });
+  });
+  it('switches an authenticated employee session to an authorized company', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    await ApiService.switchEmployeeCompany('company-id');
+    expect(fetch.mock.calls[0][0]).toContain('/employee/session/company');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ empresaId: 'company-id' });
+    expect(fetch.mock.calls[0][1].credentials).toBe('include');
+  });
 });

@@ -29,15 +29,36 @@ const INITIAL_FORM = {
 };
 
 const TERMS_VERSION = '2026-09-23';
+const EMPTY_ACCOUNT_LINK = {
+  organizerPassword: '',
+  employeePassword: '',
+  newPassword: '',
+  confirmPassword: ''
+};
 
 const AuthModal = ({ show, mode, onModeChange, onClose, onSuccess }) => {
   const [formData, setFormData] = useState(INITIAL_FORM);
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [loginOptions, setLoginOptions] = useState([]);
+  const [selectionToken, setSelectionToken] = useState('');
+  const [selectedLoginOptionId, setSelectedLoginOptionId] = useState('');
+  const [linkingAccounts, setLinkingAccounts] = useState(false);
+  const [accountLinkForm, setAccountLinkForm] = useState(EMPTY_ACCOUNT_LINK);
+  const [loginNotice, setLoginNotice] = useState('');
+  const clearLoginFlow = () => {
+    setLoginOptions([]);
+    setSelectionToken('');
+    setSelectedLoginOptionId('');
+    setLinkingAccounts(false);
+    setAccountLinkForm(EMPTY_ACCOUNT_LINK);
+    setLoginNotice('');
+  };
   const switchMode = nextMode => {
     setStep(1);
     setShowPassword(false);
+    clearLoginFlow();
     onModeChange(nextMode);
   };
 
@@ -45,6 +66,7 @@ const AuthModal = ({ show, mode, onModeChange, onClose, onSuccess }) => {
     if (show) {
       setStep(1);
       setShowPassword(false);
+      clearLoginFlow();
     }
   }, [show]);
 
@@ -109,9 +131,53 @@ const AuthModal = ({ show, mode, onModeChange, onClose, onSuccess }) => {
 
   const handleLoginSubmit = async event => {
     event.preventDefault();
+    if (!linkingAccounts && loginOptions.length && !selectedLoginOptionId) {
+      setLoginNotice('Selecciona el perfil y la empresa a los que quieres ingresar.');
+      return;
+    }
     setLoading(true);
     try {
-      await onSuccess({ email: formData.email, password: formData.password });
+      if (linkingAccounts) {
+        const linked = await onSuccess({
+          action: 'unify',
+          email: formData.email,
+          ...accountLinkForm
+        });
+        if (!linked?.success) return;
+        const password = accountLinkForm.newPassword;
+        setFormData(current => ({ ...current, password }));
+        clearLoginFlow();
+        const result = await onSuccess({ email: formData.email, password });
+        if (result?.requiresAccountLinking) {
+          setLinkingAccounts(true);
+          setLoginNotice('Confirma las dos contraseñas actuales para vincular tus accesos.');
+        } else if (result?.requiresSelection) {
+          setLoginOptions(result.options || []);
+          setSelectionToken(result.selectionToken || '');
+        }
+        return;
+      }
+      if (loginOptions.length) {
+        const selected = loginOptions.find(option => `${option.role}:${option.id}` === selectedLoginOptionId);
+        if (!selected || !selectionToken) return;
+        await onSuccess({
+          action: 'select',
+          email: formData.email,
+          selectionToken,
+          role: selected.role,
+          membershipId: selected.id
+        });
+        return;
+      }
+      const result = await onSuccess({ email: formData.email, password: formData.password });
+      if (result?.requiresAccountLinking) {
+        setLinkingAccounts(true);
+        setLoginNotice('Este correo tiene accesos anteriores. Verifica ambos para establecer una contraseña única.');
+      } else if (result?.requiresSelection) {
+        setLoginOptions(result.options || []);
+        setSelectionToken(result.selectionToken || '');
+        setLoginNotice('Elige el perfil y la empresa a los que quieres ingresar.');
+      }
     } finally {
       setLoading(false);
     }
@@ -141,37 +207,110 @@ const AuthModal = ({ show, mode, onModeChange, onClose, onSuccess }) => {
         <div className="auth-modal-content">
         {mode === 'login' ? (
           <Form onSubmit={handleLoginSubmit}>
-            <p className="text-muted small">Ingresa tus credenciales para acceder a Quorum.</p>
+            <p className="text-muted small">
+              {linkingAccounts
+                ? 'Verifica ambos accesos anteriores y establece una contraseña común.'
+                : 'Ingresa una vez y elige el perfil y la empresa a los que quieres acceder.'}
+            </p>
             <Form.Group className="mb-3">
               <Form.Label>Correo electrónico</Form.Label>
-              <Form.Control type="email" name="email" value={formData.email} onChange={handleChange} required />
+              <Form.Control
+                type="email"
+                name="email"
+                value={formData.email}
+                onChange={event => {
+                  handleChange(event);
+                  clearLoginFlow();
+                }}
+                required
+                readOnly={linkingAccounts || loginOptions.length > 0}
+              />
             </Form.Group>
-            <Form.Group className="mb-3">
-              <Form.Label>Contraseña</Form.Label>
-              <InputGroup>
-                <Form.Control
-                  type={showPassword ? 'text' : 'password'}
-                  name="password"
-                  value={formData.password}
-                  onChange={handleChange}
+            {linkingAccounts ? (
+              <>
+                {[
+                  ['organizerPassword', 'Contraseña actual de organizador'],
+                  ['employeePassword', 'Contraseña actual de colaborador'],
+                  ['newPassword', 'Nueva contraseña común'],
+                  ['confirmPassword', 'Confirma la nueva contraseña']
+                ].map(([name, label]) => (
+                  <Form.Group className="mb-3" key={name}>
+                    <Form.Label>{label}</Form.Label>
+                    <Form.Control
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={name === 'newPassword' ? 8 : undefined}
+                      value={accountLinkForm[name]}
+                      onChange={event => setAccountLinkForm(current => ({
+                        ...current,
+                        [name]: event.target.value
+                      }))}
+                      required
+                    />
+                  </Form.Group>
+                ))}
+              </>
+            ) : loginOptions.length ? (
+              <Form.Group className="mb-3">
+                <Form.Label>Perfil y empresa</Form.Label>
+                <Form.Select
+                  value={selectedLoginOptionId}
+                  onChange={event => setSelectedLoginOptionId(event.target.value)}
                   required
-                />
-                <Button
-                  variant="outline-secondary"
-                  type="button"
-                  onClick={() => setShowPassword(current => !current)}
-                  aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
                 >
-                  {showPassword ? 'Ocultar' : 'Mostrar'}
-                </Button>
-              </InputGroup>
-            </Form.Group>
+                  <option value="">Selecciona un acceso</option>
+                  {loginOptions.map(option => (
+                    <option key={`${option.role}:${option.id}`} value={`${option.role}:${option.id}`}>
+                      {option.companyName} · {option.role === 'company' ? 'Organizador' : 'Colaborador'}
+                    </option>
+                  ))}
+                </Form.Select>
+              </Form.Group>
+            ) : (
+              <Form.Group className="mb-3">
+                <Form.Label>Contraseña</Form.Label>
+                <InputGroup>
+                  <Form.Control
+                    type={showPassword ? 'text' : 'password'}
+                    name="password"
+                    value={formData.password}
+                    onChange={event => {
+                      handleChange(event);
+                      clearLoginFlow();
+                    }}
+                    required
+                  />
+                  <Button
+                    variant="outline-secondary"
+                    type="button"
+                    onClick={() => setShowPassword(current => !current)}
+                    aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                  >
+                    {showPassword ? 'Ocultar' : 'Mostrar'}
+                  </Button>
+                </InputGroup>
+              </Form.Group>
+            )}
+            {loginNotice && <div className="small text-primary mb-3" role="status">{loginNotice}</div>}
             <div className="d-flex justify-content-end gap-2">
               <Button variant="secondary" onClick={onClose} disabled={loading}>Cancelar</Button>
               <Button variant="primary" type="submit" disabled={loading}>
-                {loading ? 'Iniciando sesión...' : 'Iniciar sesión'}
+                {loading ? 'Procesando...' : linkingAccounts ? 'Vincular accesos' : loginOptions.length ? 'Continuar' : 'Iniciar sesión'}
               </Button>
             </div>
+            {(linkingAccounts || loginOptions.length > 0) && (
+              <Button
+                variant="link"
+                className="p-0 mt-3"
+                type="button"
+                onClick={() => {
+                  clearLoginFlow();
+                  setFormData(current => ({ ...current, password: '' }));
+                }}
+              >
+                Volver al inicio de sesión
+              </Button>
+            )}
             <p className="text-center small mt-3 mb-0">
               ¿Aún no tienes cuenta?{' '}
               <Button variant="link" className="p-0 align-baseline" type="button" onClick={() => switchMode('registro')}>

@@ -31,6 +31,76 @@ test('session registry rejects legacy, expired, revoked and password-changed tok
   await assert.rejects(sessions.validateSession({ ...payload, empresaId: String(new mongoose.Types.ObjectId()) }, 'company'), { statusCode: 401 });
 });
 
+test('employee sessions bind one company membership to the shared credential identity', async () => {
+  const employeeId = new mongoose.Types.ObjectId();
+  const identityId = new mongoose.Types.ObjectId();
+  const companyId = new mongoose.Types.ObjectId();
+  const sid = 'c'.repeat(64);
+  let passwordHash = 'shared-password-hash';
+  const record = {
+    _id: sid,
+    role: 'employee',
+    accountId: employeeId,
+    identityId,
+    empresaId: companyId,
+    credentialDigest: crypto.createHmac('sha256', process.env.JWT_SECRET).update(passwordHash).digest('hex')
+  };
+  mock.method(mongoose.model('AuthSession'), 'findOne', () => query(record));
+  mock.method(mongoose.model('Empleado'), 'findOne', filter => {
+    assert.deepEqual(filter, { _id: employeeId, empresaId: companyId, identityId, tieneCuenta: true });
+    return query({ _id: employeeId });
+  });
+  mock.method(mongoose.model('EmpleadoCuenta'), 'findById', () => query({ passwordHash }));
+  mock.method(mongoose.model('Empresa'), 'findById', () => query({ verificacion: { estado: 'aprobada' } }));
+  const payload = {
+    sid,
+    type: 'employee-account',
+    employeeId: String(employeeId),
+    identityId: String(identityId),
+    empresaId: String(companyId)
+  };
+
+  assert.equal((await sessions.validateSession(payload, 'employee'))._id, sid);
+  passwordHash = 'changed-shared-hash';
+  await assert.rejects(sessions.validateSession(payload, 'employee'), { statusCode: 401 });
+});
+
+test('organizer sessions use the shared identity credential after role unification', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  const identityId = new mongoose.Types.ObjectId();
+  const companyId = new mongoose.Types.ObjectId();
+  const sharedHash = 'shared-credential-hash';
+  let sessionRecord;
+  const user = { _id: userId, empresaId: companyId, identityId, passwordHash: sharedHash };
+  mock.method(mongoose.model('Usuario'), 'findOne', () => query(user));
+  mock.method(mongoose.model('EmpleadoCuenta'), 'findById', () => query({
+    _id: identityId,
+    passwordHash: sharedHash
+  }));
+  mock.method(mongoose.model('Empresa'), 'findById', () => query({ verificacion: { estado: 'aprobada' } }));
+  mock.method(mongoose.model('AuthSession'), 'create', async record => {
+    sessionRecord = record;
+    return record;
+  });
+  mock.method(mongoose.model('AuthSession'), 'findOne', () => query(sessionRecord));
+
+  const token = await sessions.issueSession('company', {
+    usuarioId: userId,
+    empresaId: companyId,
+    email: 'person@example.com'
+  }, 600, sharedHash);
+  const payload = jwt.verify(token, process.env.JWT_SECRET);
+  assert.equal(String(payload.identityId), String(identityId));
+  assert.equal(sessionRecord.identityId, identityId);
+  assert.equal((await sessions.validateSession(payload, 'company'))._id, sessionRecord._id);
+
+  const selectionToken = sessions.createAccountSelectionToken(identityId, 'person@example.com');
+  const selection = sessions.verifyAccountSelectionToken(selectionToken);
+  assert.equal(selection.email, 'person@example.com');
+  assert.equal(String(selection.identityId), String(identityId));
+  assert.throws(() => sessions.verifyAccountSelectionToken(`${selectionToken}tampered`), { statusCode: 401 });
+});
+
 test('company suspension is checked on every protected request, including an existing session', async () => {
   const companyId = String(new mongoose.Types.ObjectId());
   mock.method(sessions, 'validateSession', async () => { throw Object.assign(new Error('suspendida'), { statusCode: 403 }); });

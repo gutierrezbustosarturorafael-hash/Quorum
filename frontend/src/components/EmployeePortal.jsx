@@ -228,6 +228,14 @@ const EmployeePortal = ({ companyId }) => {
   });
   const [accessMode, setAccessMode] = useState(companyId ? 'login' : 'register');
   const [account, setAccount] = useState({ companyCode: '', nombre: '', email: '', password: '' });
+  const [loginCompanies, setLoginCompanies] = useState([]);
+  const [selectedLoginCompanyId, setSelectedLoginCompanyId] = useState('');
+  const [selectionToken, setSelectionToken] = useState('');
+  const [linkingAccounts, setLinkingAccounts] = useState(false);
+  const [accountLinkForm, setAccountLinkForm] = useState({
+    organizerPassword: '', employeePassword: '', newPassword: '', confirmPassword: ''
+  });
+  const [loginNotice, setLoginNotice] = useState('');
   const [registrationArea, setRegistrationArea] = useState('');
   const [registrationSubarea, setRegistrationSubarea] = useState('');
   const [profileForm, setProfileForm] = useState({
@@ -361,9 +369,14 @@ const EmployeePortal = ({ companyId }) => {
 
   useEffect(() => {
     setLoading(true);
+    setPortal(null);
+    setAuthenticated(false);
     ApiService.getEmployeeSession()
-      .then(response => {
-        const rememberedCompanyId = String(response.empresaId);
+      .then(async response => {
+        const selectedCompany = companyId && String(response.empresaId) !== String(companyId)
+          ? await ApiService.switchEmployeeCompany(companyId)
+          : response;
+        const rememberedCompanyId = String(selectedCompany.empresaId);
         sessionStorage.setItem('quorumEmployeeCompanyId', rememberedCompanyId);
         setAuthenticated(true);
         setError('');
@@ -460,22 +473,82 @@ const EmployeePortal = ({ companyId }) => {
       setError('Selecciona el área derivada en la que estás asignado.');
       return;
     }
+    if (accessMode === 'login' && loginCompanies.length && !selectedLoginCompanyId) {
+      setError('Selecciona el perfil y la empresa a los que quieres ingresar.');
+      return;
+    }
     setLoading(true);
     try {
-      const response = accessMode === 'register'
-        ? await ApiService.registerEmployeeAccount({
+      let response;
+      if (accessMode === 'register') {
+        response = await ApiService.registerEmployeeAccount({
           ...account,
           area: registrationArea,
           subarea: registrationSubarea
-        })
-        : await ApiService.employeeAccountLogin(account.email, account.password);
+        });
+      } else if (linkingAccounts) {
+        await ApiService.unifyAccounts({
+          email: account.email,
+          ...accountLinkForm
+        });
+        const password = accountLinkForm.newPassword;
+        setAccount(current => ({ ...current, password }));
+        setLinkingAccounts(false);
+        setAccountLinkForm({ organizerPassword: '', employeePassword: '', newPassword: '', confirmPassword: '' });
+        response = await ApiService.employeeAccountLogin(account.email, password, companyId);
+      } else if (loginCompanies.length) {
+        const selected = loginCompanies.find(option =>
+          `${option.role}:${option.id}` === selectedLoginCompanyId
+        );
+        if (!selected || !selectionToken) {
+          setError('La selección venció. Inicia sesión nuevamente.');
+          return;
+        }
+        response = await ApiService.selectLoginAccount(
+          account.email,
+          selectionToken,
+          selected.role,
+          selected.id
+        );
+      } else {
+        response = await ApiService.employeeAccountLogin(
+          account.email,
+          account.password,
+          companyId
+        );
+      }
+      if (response.requiresAccountLinking) {
+        setLinkingAccounts(true);
+        setLoginNotice('Verifica ambos accesos anteriores para establecer una contraseña única.');
+        return;
+      }
+      if (response.requiresSelection) {
+        const options = response.options || [];
+        const preferred = options.find(option =>
+          option.role === 'employee' && String(option.empresaId) === String(companyId || '')
+        );
+        setLoginCompanies(options);
+        setSelectionToken(response.selectionToken || '');
+        setSelectedLoginCompanyId(preferred ? `${preferred.role}:${preferred.id}` : '');
+        setLoginNotice('Elige el perfil y la empresa a los que quieres ingresar.');
+        return;
+      }
+      setLoginCompanies([]);
+      setSelectionToken('');
+      setSelectedLoginCompanyId('');
+      setAccount(current => ({ ...current, password: '' }));
+      setLoginNotice('');
+      if (response.role === 'company') {
+        window.location.assign('/');
+        return;
+      }
       sessionStorage.setItem('quorumEmployeeCompanyId', response.empresaId);
       setAuthenticated(true);
       if (accessMode === 'register') {
         setRegistrationDepartments(response.departamentos || []);
       }
       if (String(response.empresaId) !== String(companyId || '')) {
-        window.location.assign(`/empleados/${response.empresaId}`);
+        window.location.assign(`/colaboradores/${response.empresaId}`);
         return;
       }
       await loadPortal();
@@ -1337,15 +1410,38 @@ const EmployeePortal = ({ companyId }) => {
               <Card.Body className="p-4 p-xl-5">
                 <h2 className="h5">{accessMode === 'register' ? 'Crear cuenta de colaborador' : 'Iniciar sesión'}</h2>
                 <p className="text-muted small">Cada colaborador ingresa con su propia cuenta para consultar sus reuniones.</p>
-                {accessMode === 'login' && <Alert variant="info">Ingresa con el correo y la contraseña de tu cuenta de colaborador.</Alert>}
+                {accessMode === 'login' && <Alert variant="info">Usa tu identidad de Quorum. Si tienes más de un perfil, después podrás elegir la empresa y el tipo de acceso.</Alert>}
+                {accessMode === 'login' && loginCompanies.length > 0 && (
+                  <Alert variant="info">Tu cuenta tiene varios perfiles autorizados. Selecciona el perfil y la empresa a la que quieres ingresar.</Alert>
+                )}
+                {accessMode === 'login' && loginNotice && <Alert variant="primary">{loginNotice}</Alert>}
+                {accessMode === 'login' && (linkingAccounts || loginCompanies.length > 0) && (
+                  <Button
+                    variant="link"
+                    className="p-0 mb-3"
+                    type="button"
+                    onClick={() => {
+                      setLoginCompanies([]);
+                      setSelectedLoginCompanyId('');
+                      setSelectionToken('');
+                      setLinkingAccounts(false);
+                      setAccountLinkForm({ organizerPassword: '', employeePassword: '', newPassword: '', confirmPassword: '' });
+                      setLoginNotice('');
+                      setAccount(current => ({ ...current, password: '' }));
+                      setError('');
+                    }}
+                  >
+                    Volver al inicio de sesión
+                  </Button>
+                )}
                 {accessMode === 'register' && (
                   <Alert variant="info">
-                    Busca la empresa con el código, selecciona tu departamento y, si aparece, el área derivada donde trabajas. Un directivo confirmará tu asignación antes de habilitar la información interna. Si ya tienes una cuenta organizadora de esta empresa, usa el mismo correo y contraseña.
+                    Busca la empresa con el código, selecciona tu departamento y, si aparece, el área derivada donde trabajas. Un directivo confirmará tu asignación antes de habilitar la información interna. Si ya tienes una cuenta de Quorum, podrás usarla para vincular este perfil.
                   </Alert>
                 )}
                 <div className="employee-auth-tabs mb-4" role="group" aria-label="Acceso de colaboradores">
-                  <button type="button" aria-pressed={accessMode === 'login'} className={accessMode === 'login' ? 'is-active' : ''} onClick={() => setAccessMode('login')}>Iniciar sesión</button>
-                  <button type="button" aria-pressed={accessMode === 'register'} className={accessMode === 'register' ? 'is-active' : ''} onClick={() => setAccessMode('register')}>Crear cuenta</button>
+                  <button type="button" aria-pressed={accessMode === 'login'} className={accessMode === 'login' ? 'is-active' : ''} onClick={() => { setAccessMode('login'); setLoginCompanies([]); setSelectedLoginCompanyId(''); setSelectionToken(''); setLinkingAccounts(false); setAccountLinkForm({ organizerPassword: '', employeePassword: '', newPassword: '', confirmPassword: '' }); setLoginNotice(''); }}>Iniciar sesión</button>
+                  <button type="button" aria-pressed={accessMode === 'register'} className={accessMode === 'register' ? 'is-active' : ''} onClick={() => { setAccessMode('register'); setLoginCompanies([]); setSelectedLoginCompanyId(''); setSelectionToken(''); setLinkingAccounts(false); setAccountLinkForm({ organizerPassword: '', employeePassword: '', newPassword: '', confirmPassword: '' }); setLoginNotice(''); }}>Crear cuenta</button>
                 </div>
                 <Form onSubmit={submitAccount}>
                   <div className="mb-3">
@@ -1426,12 +1522,54 @@ const EmployeePortal = ({ companyId }) => {
                   )}
                   <Form.Group className="mb-3">
                     <Form.Label>Correo electrónico</Form.Label>
-                    <Form.Control type="email" autoComplete="email" value={account.email} onChange={event => setAccount(current => ({ ...current, email: event.target.value }))} required />
+                    <Form.Control type="email" autoComplete="email" value={account.email} onChange={event => { setAccount(current => ({ ...current, email: event.target.value })); setLoginCompanies([]); setSelectedLoginCompanyId(''); setSelectionToken(''); setLinkingAccounts(false); setAccountLinkForm({ organizerPassword: '', employeePassword: '', newPassword: '', confirmPassword: '' }); setLoginNotice(''); }} required readOnly={accessMode === 'login' && (linkingAccounts || loginCompanies.length > 0)} />
                   </Form.Group>
-                  <Form.Group className="mb-3">
-                    <Form.Label>Contraseña</Form.Label>
-                    <Form.Control type="password" autoComplete={accessMode === 'register' ? 'new-password' : 'current-password'} minLength={8} value={account.password} onChange={event => setAccount(current => ({ ...current, password: event.target.value }))} required />
-                  </Form.Group>
+                  {accessMode === 'login' && linkingAccounts ? (
+                    <Form.Group className="mb-3">
+                      {[
+                        ['organizerPassword', 'Contraseña actual de organizador'],
+                        ['employeePassword', 'Contraseña actual de colaborador'],
+                        ['newPassword', 'Nueva contraseña común'],
+                        ['confirmPassword', 'Confirma la nueva contraseña']
+                      ].map(([name, label]) => (
+                        <div className="mb-3" key={name}>
+                          <Form.Label>{label}</Form.Label>
+                          <Form.Control
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={name === 'newPassword' ? 8 : undefined}
+                            value={accountLinkForm[name]}
+                            onChange={event => setAccountLinkForm(current => ({
+                              ...current,
+                              [name]: event.target.value
+                            }))}
+                            required
+                          />
+                        </div>
+                      ))}
+                    </Form.Group>
+                  ) : accessMode === 'login' && loginCompanies.length > 0 ? (
+                    <Form.Group className="mb-3">
+                      <Form.Label>Perfil y empresa</Form.Label>
+                      <Form.Select
+                        value={selectedLoginCompanyId}
+                        onChange={event => setSelectedLoginCompanyId(event.target.value)}
+                        required
+                      >
+                        <option value="">Selecciona un acceso</option>
+                        {loginCompanies.map(option => (
+                          <option key={`${option.role}:${option.id}`} value={`${option.role}:${option.id}`}>
+                            {option.companyName} · {option.role === 'company' ? 'Organizador' : 'Colaborador'}
+                          </option>
+                        ))}
+                      </Form.Select>
+                    </Form.Group>
+                  ) : (
+                    <Form.Group className="mb-3">
+                      <Form.Label>Contraseña</Form.Label>
+                      <Form.Control type="password" autoComplete={accessMode === 'register' ? 'new-password' : 'current-password'} minLength={accessMode === 'register' ? 8 : undefined} value={account.password} onChange={event => { setAccount(current => ({ ...current, password: event.target.value })); setLoginCompanies([]); setSelectedLoginCompanyId(''); setSelectionToken(''); setLoginNotice(''); }} required />
+                    </Form.Group>
+                  )}
                   <Button
                     type="submit"
                     disabled={loading || (accessMode === 'register'
@@ -1439,7 +1577,7 @@ const EmployeePortal = ({ companyId }) => {
                         || (subareasForRegistrationArea.length > 0 && !registrationSubarea)))}
                     className="w-100"
                   >
-                    {loading ? <><Spinner size="sm" className="me-2" />Procesando...</> : accessMode === 'register' ? 'Crear cuenta' : 'Entrar'}
+                    {loading ? <><Spinner size="sm" className="me-2" />Procesando...</> : accessMode === 'register' ? 'Crear cuenta' : linkingAccounts ? 'Vincular accesos' : loginCompanies.length ? 'Continuar' : 'Entrar'}
                   </Button>
                 </Form>
               </Card.Body>

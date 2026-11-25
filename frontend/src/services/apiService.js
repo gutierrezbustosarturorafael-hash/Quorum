@@ -82,6 +82,26 @@ class ApiService {
     });
   }
 
+  static async selectLoginAccount(email, selectionToken, role, membershipId) {
+    return this.request('/login/select', {
+      method: 'POST',
+      body: JSON.stringify({ email, selectionToken, role, membershipId })
+    });
+  }
+
+  static async unifyAccounts(data) {
+    return this.request('/account/unify', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: data.email,
+        organizerPassword: data.organizerPassword,
+        employeePassword: data.employeePassword,
+        newPassword: data.newPassword,
+        confirmPassword: data.confirmPassword
+      })
+    });
+  }
+
   static async reviewerLogin(email, password, adminBootstrapKey) {
     return this.request('/reviewer/login', {
       method: 'POST',
@@ -98,6 +118,13 @@ class ApiService {
 
   static async getEmployeeSession() {
     return this.request('/employee/session');
+  }
+
+  static async switchEmployeeCompany(empresaId) {
+    return this.request('/employee/session/company', {
+      method: 'POST',
+      body: JSON.stringify({ empresaId })
+    });
   }
 
   static async getReviewerCompanies() {
@@ -163,10 +190,10 @@ class ApiService {
     });
   }
 
-  static async employeeAccountLogin(email, password) {
+  static async employeeAccountLogin(email, password, empresaId) {
     return this.request('/employee/account/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ email, password, ...(empresaId ? { empresaId } : {}) })
     });
   }
 

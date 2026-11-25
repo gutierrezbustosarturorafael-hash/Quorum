@@ -326,8 +326,15 @@ class EmpresaController {
         });
       }
 
+      const existingIdentity = await EmpresaModel.getEmployeeIdentity(email);
+      if (existingIdentity && !await bcrypt.compare(String(password), existingIdentity.passwordHash)) {
+        return res.status(409).json({
+          success: false,
+          message: 'Ese correo ya tiene una cuenta. Verifica su contraseña actual antes de vincular la empresa.'
+        });
+      }
       const salt = await bcrypt.genSalt(10);
-      const passwordHash = await bcrypt.hash(password, salt);
+      const passwordHash = existingIdentity?.passwordHash || await bcrypt.hash(password, salt);
 
       const data = {
         nombre,
@@ -343,6 +350,7 @@ class EmpresaController {
         vision,
         email,
         passwordHash,
+        identityId: existingIdentity?._id,
         termsAcceptedAt: new Date(),
         termsVersion,
         valores: resto.valores || [],
@@ -383,23 +391,75 @@ class EmpresaController {
   // LOGIN
   // ============================================================
   static async login(req, res) {
-    try {
-      const { email, password } = req.body;
+    return EmpresaController.unifiedLogin(req, res);
+  }
 
-      const user = await EmpresaModel.verifyUser(email);
-      if (!user) {
-        return res.status(401).json({ success: false, message: 'Credenciales invalidas' });
-      }
-
-      const isValid = await bcrypt.compare(password, user.password_hash);
-      if (!isValid) {
-        return res.status(401).json({ success: false, message: 'Credenciales invalidas' });
-      }
-
-      await authSecurity.resetLoginFailures(email);
-      const token = await sessions.issueSession('company', { empresaId: user.empresa_id, email: user.email }, 604800, user.password_hash);
+  static async issueSelectedAccountSession(req, res, identity, membership) {
+    if (membership.role === 'company') {
+      const token = await sessions.issueSession('company', {
+        usuarioId: membership.id,
+        empresaId: membership.empresaId,
+        email: identity.email
+      }, 604800, identity.passwordHash);
       setSessionCookie(req, res, 'company', token, 7 * 24 * 60 * 60);
-      res.json({ success: true, empresaId: user.empresa_id });
+      return res.json({
+        success: true,
+        role: membership.role,
+        empresaId: membership.empresaId
+      });
+    }
+    const token = await sessions.issueSession('employee', {
+      employeeId: membership.id,
+      identityId: identity._id,
+      empresaId: membership.empresaId,
+      email: identity.email,
+      type: 'employee-account'
+    }, 604800, identity.passwordHash);
+    setSessionCookie(req, res, 'employee', token, 7 * 24 * 60 * 60);
+    return res.json({
+      success: true,
+      role: membership.role,
+      empresaId: membership.empresaId,
+      profileComplete: membership.profileComplete,
+      missingProfileFields: membership.missingProfileFields
+    });
+  }
+
+  static async unifiedLogin(req, res, employeePortal = false) {
+    try {
+      const { email, password } = req.body || {};
+      const loginData = await EmpresaModel.getEmployeeIdentityForLogin(email || '', password);
+      if (loginData?.requiresAccountLinking) {
+        return res.json({ success: true, requiresAccountLinking: true });
+      }
+      if (!loginData || !loginData.memberships.length) {
+        return res.status(401).json({ success: false, message: 'Credenciales inválidas.' });
+      }
+      if (employeePortal && req.body.empresaId && loginData.memberships.length === 1) {
+        const onlyMembership = loginData.memberships[0];
+        if (onlyMembership.role !== 'employee'
+          || String(onlyMembership.empresaId) !== String(req.body.empresaId)) {
+          return res.status(403).json({
+            success: false,
+            message: 'Esta cuenta no tiene acceso de colaborador a esa empresa.'
+          });
+        }
+      }
+      await authSecurity.resetLoginFailures(email);
+      if (loginData.memberships.length > 1) {
+        return res.json({
+          success: true,
+          requiresSelection: true,
+          selectionToken: sessions.createAccountSelectionToken(loginData.identity._id, loginData.identity.email),
+          options: loginData.memberships.map(membership => ({
+            id: String(membership.id),
+            role: membership.role,
+            empresaId: String(membership.empresaId),
+            companyName: membership.companyName
+          }))
+        });
+      }
+      return EmpresaController.issueSelectedAccountSession(req, res, loginData.identity, loginData.memberships[0]);
     } catch (error) {
       logRequestError('Login error', req, error);
       if (error.statusCode === 429) res.setHeader('Retry-After', error.retryAfter);
@@ -407,6 +467,56 @@ class EmpresaController {
         success: false,
         message: error.statusCode ? error.message : 'Error al iniciar sesion',
         requestId: req.requestId
+      });
+    }
+  }
+
+  static async selectLoginAccount(req, res) {
+    try {
+      const { selectionToken, role, membershipId, email } = req.body || {};
+      const selection = sessions.verifyAccountSelectionToken(selectionToken);
+      if (selection.email !== String(email || '').trim().toLowerCase()) {
+        return res.status(401).json({ success: false, message: 'Inicia sesión nuevamente.' });
+      }
+      const membership = await EmpresaModel.getLoginMembership(
+        selection.identityId,
+        role,
+        membershipId
+      );
+      if (!membership) {
+        return res.status(403).json({
+          success: false,
+          message: 'Ese perfil ya no está disponible para esta cuenta.'
+        });
+      }
+      const identity = await mongoose.model('EmpleadoCuenta')
+        .findById(selection.identityId)
+        .select('_id email passwordHash')
+        .lean();
+      if (!identity) {
+        return res.status(401).json({ success: false, message: 'Inicia sesión nuevamente.' });
+      }
+      return EmpresaController.issueSelectedAccountSession(req, res, identity, membership);
+    } catch (error) {
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo seleccionar el perfil.'
+      });
+    }
+  }
+
+  static async unifyAccounts(req, res) {
+    try {
+      await EmpresaModel.unifyAccountCredentials(req.body || {});
+      await authSecurity.resetLoginFailures(req.body.email);
+      res.json({
+        success: true,
+        message: 'Los accesos quedaron vinculados. Inicia sesión con tu nueva contraseña.'
+      });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudieron vincular las cuentas.'
       });
     }
   }
@@ -548,36 +658,29 @@ class EmpresaController {
         });
       }
       const existingCompanyAccount = await EmpresaModel.getCompanyAccountForEmployee(email);
-      let passwordHash;
-      if (existingCompanyAccount) {
-        const passwordMatches = await bcrypt.compare(String(password), existingCompanyAccount.passwordHash);
-        if (!passwordMatches) {
-          return res.status(401).json({
-            success: false,
-            message: 'La contraseña no coincide con tu cuenta existente de empresa. Usa el mismo correo y contraseña para vincularla.'
-          });
-        }
-        passwordHash = existingCompanyAccount.passwordHash;
-      } else {
-        passwordHash = await bcrypt.hash(String(password), 10);
-      }
       const employee = await EmpresaModel.registerEmpleado({
         companyCode,
         nombre,
         email,
-        passwordHash,
+        password,
         area,
         subarea,
         verifiedCompanyAccountId: existingCompanyAccount?.empresaId
       });
-      const token = await sessions.issueSession('employee', { employeeId: employee.id, empresaId: employee.empresaId, email: String(email).trim().toLowerCase(), type: 'employee-account' }, 604800, passwordHash);
+      const token = await sessions.issueSession('employee', {
+        employeeId: employee.id,
+        identityId: employee.identityId,
+        empresaId: employee.empresaId,
+        email: String(email).trim().toLowerCase(),
+        type: 'employee-account'
+      }, 604800);
       setSessionCookie(req, res, 'employee', token, 7 * 24 * 60 * 60);
       res.status(201).json({
         success: true,
         empresaId: employee.empresaId,
         departamentos: employee.departamentos,
         subareasPorDepartamento: employee.subareasPorDepartamento,
-        profileComplete: false
+        profileComplete: employee.profileComplete
       });
     } catch (error) {
       console.error('Employee account registration error:', error.message);
@@ -609,29 +712,7 @@ class EmpresaController {
   }
 
   static async employeeAccountLogin(req, res) {
-    try {
-      const { email, password } = req.body || {};
-      const employee = await EmpresaModel.verifyEmpleado(email || '');
-      if (!employee || !(await bcrypt.compare(String(password || ''), employee.passwordHash))) {
-        return res.status(401).json({ success: false, message: 'Correo o contraseña incorrectos.' });
-      }
-      await authSecurity.resetLoginFailures(email);
-      const token = await sessions.issueSession('employee', { employeeId: employee.id, empresaId: employee.empresaId, email: employee.email, type: 'employee-account' }, 604800, employee.passwordHash);
-      setSessionCookie(req, res, 'employee', token, 7 * 24 * 60 * 60);
-      res.json({
-        success: true,
-        empresaId: employee.empresaId,
-        profileComplete: employee.profileComplete,
-        missingProfileFields: employee.missingProfileFields
-      });
-    } catch (error) {
-      console.error('Employee account login error:', error.message);
-      if (error.statusCode === 429) res.setHeader('Retry-After', error.retryAfter);
-      res.status(error.statusCode || 500).json({
-        success: false,
-        message: error.statusCode ? error.message : 'No se pudo iniciar sesión como colaborador.'
-      });
-    }
+    return EmpresaController.unifiedLogin(req, res, true);
   }
 
   static async getEmployeePortal(req, res) {
@@ -1018,7 +1099,18 @@ class EmpresaController {
           message: 'La contraseña inicial debe tener al menos 8 caracteres.'
         });
       }
-      employeeData.passwordHash = await bcrypt.hash(password, 10);
+      const identity = await EmpresaModel.getEmployeeIdentity(employeeData.email);
+      if (identity) {
+        if (!await bcrypt.compare(password, identity.passwordHash)) {
+          return res.status(409).json({
+            success: false,
+            message: 'Ese correo ya tiene una cuenta de colaborador. La persona debe usar su contraseña actual para vincularse a esta empresa.'
+          });
+        }
+        employeeData.identityId = identity._id;
+      } else {
+        employeeData.passwordHash = await bcrypt.hash(password, 10);
+      }
       delete employeeData.password;
       const employee = await EmpresaModel.createManualEmpleado(req.user.empresaId, employeeData);
       res.status(201).json({ success: true, data: employee });
@@ -1899,6 +1991,34 @@ class EmpresaController {
 
   static employeeSession(req, res) {
     return res.json({ success: true, empresaId: req.user.empresaId });
+  }
+
+  static async switchEmployeeCompany(req, res) {
+    try {
+      const { empresaId } = req.body || {};
+      if (!mongoose.isValidObjectId(empresaId)) {
+        return res.status(400).json({ success: false, message: 'La empresa seleccionada no es válida.' });
+      }
+      const membership = await EmpresaModel.getEmployeeMembership(req.user.identityId, empresaId);
+      if (!membership) {
+        return res.status(403).json({ success: false, message: 'No tienes acceso a esa empresa con esta cuenta.' });
+      }
+      const token = await sessions.issueSession('employee', {
+        employeeId: membership.id,
+        identityId: req.user.identityId,
+        empresaId: membership.empresaId,
+        email: req.user.email,
+        type: 'employee-account'
+      }, 604800);
+      setSessionCookie(req, res, 'employee', token, 7 * 24 * 60 * 60);
+      return res.json({ success: true, empresaId: membership.empresaId });
+    } catch (error) {
+      console.error('Employee company switch error:', error.message);
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo cambiar de empresa.'
+      });
+    }
   }
 
   static async listForReview(req, res) {

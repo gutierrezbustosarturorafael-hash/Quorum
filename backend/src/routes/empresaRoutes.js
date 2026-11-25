@@ -16,6 +16,8 @@ const { withUploadedFileCleanup } = require('../utils/uploadFiles');
 const {
   registerValidation,
   loginValidation,
+  accountSelectionValidation,
+  accountUnificationValidation,
   reunionValidation,
   updateTextValidation
 } = require('../middleware/validation');
@@ -23,6 +25,8 @@ const {
 // ===== RUTAS PUBLICAS =====
 router.post('/register', registerValidation, authRateLimit, EmpresaController.register);
 router.post('/login', loginValidation, authRateLimit, EmpresaController.login);
+router.post('/login/select', accountSelectionValidation, authRateLimit, EmpresaController.selectLoginAccount);
+router.post('/account/unify', accountUnificationValidation, authRateLimit, EmpresaController.unifyAccounts);
 router.post('/reviewer/login', loginValidation, authRateLimit, EmpresaController.reviewerLogin);
 router.post('/admin/login', loginValidation, authRateLimit, EmpresaController.reviewerLogin);
 router.post('/auth/logout', EmpresaController.logout);
@@ -57,6 +61,7 @@ router.delete('/empresa/empleados/:employeeId/indicadores-personales/:objectiveI
 // Portal independiente de empleados
 router.get('/employee/portal', employeeAuth, EmpresaController.getEmployeePortal);
 router.get('/employee/session', employeeAuth, EmpresaController.employeeSession);
+router.post('/employee/session/company', employeeAuth, EmpresaController.switchEmployeeCompany);
 router.post('/employee/team/employees', employeeAuth, employeeAssignmentAuth, EmpresaController.addEmployeeFromEmployeePortal);
 router.post('/employee/meetings/:id/spreadsheets', employeeAuth, employeeAssignmentAuth, resourceLimits('upload', 20), uploadBudget, employeeSpreadsheetUpload.single('archivo'), withUploadedFileCleanup(EmpresaController.uploadEmployeeMeetingSpreadsheet));
 router.delete('/employee/meetings/:id/spreadsheets/:documentId', employeeAuth, employeeAssignmentAuth, EmpresaController.deleteEmployeeMeetingSpreadsheet);
