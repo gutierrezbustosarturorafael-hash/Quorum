@@ -45,12 +45,15 @@ describe('cookie session API', () => {
     const fetch = vi.fn(async () => ({
       ok: false,
       status: 500,
-      headers: { get: () => 'application/json' },
+      headers: { get: name => name === 'content-type' ? 'application/json' : null },
       json: async () => ({ message: 'No se pudo crear la cuenta de colaborador.', requestId: 'request-123' })
     }));
     vi.stubGlobal('fetch', fetch);
     await expect(ApiService.registerEmployeeAccount({ email: 'person@example.com' }))
-      .rejects.toMatchObject({ requestId: 'request-123' });
+      .rejects.toMatchObject({
+        requestId: 'request-123',
+        message: expect.stringContaining('Referencia: request-123.')
+      });
   });
   it('does not describe explicit credential errors as expired sessions', async () => {
     const fetch = vi.fn(async () => ({

@@ -51,12 +51,16 @@ class ApiService {
               : response.status >= 500
                 ? 'Ocurrió un problema al completar la operación. Inténtalo de nuevo más tarde o pide ayuda al responsable de Quorum.'
                 : '';
-        const message = [data.message, details, statusHint].filter(Boolean).join(' ');
+        const requestId = data.requestId || response.headers.get('x-request-id');
+        const requestReference = response.status >= 500 && requestId
+          ? `Referencia: ${requestId}.`
+          : '';
+        const message = [data.message, details, statusHint, requestReference].filter(Boolean).join(' ');
         const error = new Error(message || `La solicitud no pudo completarse (HTTP ${response.status}).`);
         error.supportEmail = data.supportEmail;
         error.status = response.status;
         error.code = data.code;
-        error.requestId = data.requestId;
+        error.requestId = requestId;
         throw error;
       }
 
