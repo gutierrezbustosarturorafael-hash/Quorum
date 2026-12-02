@@ -119,11 +119,11 @@ app.use((error, req, res, next) => {
   }
  
   const status = error.statusCode || error.status || (error.code === 'LIMIT_FILE_SIZE' ? 413 : 500);
-  const message = error.code === 'LIMIT_FILE_SIZE'
+  const message = error.userMessage || (error.code === 'LIMIT_FILE_SIZE'
     ? 'El archivo supera el límite de 15 MB. Reduce su tamaño e inténtalo nuevamente.'
     : error.message === 'Unexpected field'
       ? 'El archivo se recibió con un campo no permitido. Usa el selector de archivos de la reunión.'
-      : error.message || 'Error interno del servidor';
+      : error.message || 'Error interno del servidor');
   logRequestError('Request error', req, error);
   res.status(status).json({
     success: false,

@@ -60,7 +60,7 @@ class EmailService {
     return 'No se pudo verificar el correo. Comprueba el servicio, la dirección y la contraseña especial de aplicación.';
   }
 
-  async sendEmail(to, subject, html, text, smtpConfig, senderName) {
+  async sendEmail(to, subject, html, text, smtpConfig, senderName, attachments = []) {
     let transporter;
     try {
       const recipients = to.split(',').map(email => email.trim()).filter(Boolean);
@@ -79,6 +79,7 @@ class EmailService {
         html: html || text || '',
         text: text || html || ''
       };
+      if (attachments.length) mailOptions.attachments = attachments;
 
       const info = await transporter.sendMail(mailOptions);
       console.log('Correo enviado a:', recipients.length, 'destinatarios');
@@ -117,6 +118,15 @@ class EmailService {
     };
 
     const tipoLabel = tipos[meeting.tipoReunion] || meeting.tipoReunion;
+    const convocatoriaImagenes = (meeting.convocatoriaImagenes || [])
+      .filter(image => /^[a-f0-9]{32}@quorum\.local$/.test(String(image.cid || '')))
+      .map(image => `
+        <figure style="margin:15px 0;text-align:center;">
+          <img src="cid:${escapeHtml(image.cid)}" alt="${escapeHtml(image.nombreArchivo)}" style="max-width:100%;height:auto;border-radius:6px;">
+          <figcaption style="font-size:12px;color:#666;">${escapeHtml(image.nombreArchivo)}</figcaption>
+        </figure>
+      `)
+      .join('');
 
     const html = `
       <!DOCTYPE html>
@@ -132,6 +142,7 @@ class EmailService {
         .badge { background: #2a7aba; color: white; padding: 2px 10px; border-radius: 12px; font-size: 12px; display: inline-block; }
         .directivos-list { margin: 10px 0; padding-left: 20px; }
         .directivos-list li { padding: 4px 0; }
+        .convocation-images { margin-top: 20px; }
       </style></head>
       <body>
         <div class="header">
@@ -149,6 +160,7 @@ class EmailService {
           ${meeting.objetivo ? `<div style="margin:15px 0;padding:15px;background:#f0f4f8;border-radius:6px;"><strong>Objetivo</strong><p style="margin:5px 0 0;">${escapeHtml(meeting.objetivo)}</p></div>` : ''}
           ${meeting.agenda && meeting.agenda.length > 0 ? `<div style="margin:15px 0;"><strong>Agenda</strong><ul style="margin:5px 0 0;padding-left:20px;">${meeting.agenda.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul></div>` : ''}
           ${directivos && directivos.length > 0 ? `<div style="margin:15px 0;"><strong>Personas convocadas</strong><ul class="directivos-list">${directivos.map(d => `<li>${escapeHtml(d.nombre)}${d.area ? ` (${escapeHtml(d.area)})` : ''}${d.email ? ` · ${escapeHtml(d.email)}` : ''}</li>`).join('')}</ul></div>` : ''}
+          ${convocatoriaImagenes ? `<div class="convocation-images"><strong>Imágenes de la convocatoria</strong>${convocatoriaImagenes}</div>` : ''}
           <div style="margin-top:20px;text-align:center;"><p style="font-size:14px;color:#666;">Por favor confirmar asistencia a la brevedad.</p></div>
           <div class="footer"><p>Este es un correo automatico generado por Quorum.</p><p>${new Date().toLocaleString()}</p></div>
         </div>
@@ -156,12 +168,12 @@ class EmailService {
       </html>
     `;
 
-    const text = `CONVOCATORIA DE REUNION\n=======================\n\nEmpresa: ${empresaNombre}\nTitulo: ${meeting.titulo}\nTipo: ${tipoLabel}\n\nFecha: ${fechaFormateada}\nHora: ${meeting.hora}\nDuracion: ${meeting.duracion || 'No especificada'}\nLugar: ${meeting.lugar || 'No especificado'}\nCoordinador: ${meeting.coordinador || 'No especificado'}\n\n${meeting.objetivo ? 'Objetivo: ' + meeting.objetivo + '\n' : ''}${meeting.agenda && meeting.agenda.length > 0 ? 'Agenda:\n' + meeting.agenda.map(item => '  - ' + item).join('\n') + '\n' : ''}    ${directivos && directivos.length > 0 ? 'Personas convocadas:\n' + directivos.map(d => '  - ' + d.nombre + (d.area ? ' (' + d.area + ')' : '') + (d.email ? ' <' + d.email + '>' : '')).join('\n') + '\n' : ''}---\nEste es un correo automatico generado por Quorum.\n${new Date().toLocaleString()}`;
+    const text = `CONVOCATORIA DE REUNION\n=======================\n\nEmpresa: ${empresaNombre}\nTitulo: ${meeting.titulo}\nTipo: ${tipoLabel}\n\nFecha: ${fechaFormateada}\nHora: ${meeting.hora}\nDuracion: ${meeting.duracion || 'No especificada'}\nLugar: ${meeting.lugar || 'No especificado'}\nCoordinador: ${meeting.coordinador || 'No especificado'}\n\n${meeting.objetivo ? 'Objetivo: ' + meeting.objetivo + '\n' : ''}${meeting.agenda && meeting.agenda.length > 0 ? 'Agenda:\n' + meeting.agenda.map(item => '  - ' + item).join('\n') + '\n' : ''}${convocatoriaImagenes ? 'Se incluyen imágenes de la convocatoria como adjuntos en línea.\n' : ''}${directivos && directivos.length > 0 ? 'Personas convocadas:\n' + directivos.map(d => '  - ' + d.nombre + (d.area ? ' (' + d.area + ')' : '') + (d.email ? ' <' + d.email + '>' : '')).join('\n') + '\n' : ''}---\nEste es un correo automatico generado por Quorum.\n${new Date().toLocaleString()}`;
 
     return { html, text };
   }
 
-  async sendConvocatoria(meeting, empresaNombre, directivos, smtpConfig) {
+  async sendConvocatoria(meeting, empresaNombre, directivos, smtpConfig, attachments = []) {
     if (!directivos || directivos.length === 0) {
       return { success: false, message: 'No hay directivos para convocar' };
     }
@@ -171,7 +183,7 @@ class EmailService {
     }
     const subject = `[SGE] Convocatoria: ${meeting.titulo}`;
     const { html, text } = this.generateConvocatoria(meeting, empresaNombre, directivos);
-    return this.sendEmail(emails.join(','), subject, html, text, smtpConfig, empresaNombre);
+    return this.sendEmail(emails.join(','), subject, html, text, smtpConfig, empresaNombre, attachments);
   }
 }
 

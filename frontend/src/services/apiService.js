@@ -10,8 +10,9 @@ class ApiService {
   }
 
   static async request(endpoint, options = {}) {
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
     const headers = {
-      'Content-Type': 'application/json',
+      ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
       ...options.headers
     };
 
@@ -41,7 +42,7 @@ class ApiService {
         }
 
         const details = this.getValidationDetails(data);
-        const statusHint = response.status === 401
+        const statusHint = response.status === 401 && !data.message
           ? 'Verifica que tu sesión siga activa e inicia sesión nuevamente.'
           : response.status === 403
             ? 'No tienes permisos para realizar esta acción.'
@@ -55,6 +56,7 @@ class ApiService {
         error.supportEmail = data.supportEmail;
         error.status = response.status;
         error.code = data.code;
+        error.requestId = data.requestId;
         throw error;
       }
 
@@ -382,7 +384,16 @@ class ApiService {
     });
   }
 
-  static async createReunion(data) {
+  static async createReunion(data, convocatoriaImages = []) {
+    if (convocatoriaImages.length) {
+      const formData = new FormData();
+      formData.append('meetingData', JSON.stringify(data));
+      convocatoriaImages.forEach(image => formData.append('imagenes', image));
+      return this.request('/reuniones/con-imagenes', {
+        method: 'POST',
+        body: formData
+      });
+    }
     return this.request('/reuniones', {
       method: 'POST',
       body: JSON.stringify(data)

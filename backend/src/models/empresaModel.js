@@ -87,6 +87,14 @@ const documentoAreaSchema = new mongoose.Schema({
   fechaSubida: { type: Date, default: Date.now }
 }, { _id: true, timestamps: true });
 
+const convocatoriaImagenSchema = new mongoose.Schema({
+  nombreArchivo: { type: String, required: true },
+  contentType: { type: String, enum: ['image/jpeg', 'image/png', 'image/webp'], required: true },
+  url: { type: String, required: true },
+  cid: { type: String, required: true, match: /^[a-f0-9]{32}@quorum\.local$/ },
+  fechaSubida: { type: Date, default: Date.now }
+}, { _id: true });
+
 const seguimientoSchema = new mongoose.Schema({
   titulo: { type: String, required: true },
   fecha: { type: String, required: true },
@@ -142,6 +150,7 @@ const reunionSchema = new mongoose.Schema({
   recurrenceLockUntil: { type: Date, default: null },
   convocatoriaEnviada: { type: Boolean, default: false },
   fechaConvocatoria: { type: Date },
+  convocatoriaImagenes: { type: [convocatoriaImagenSchema], default: [] },
   cronograma: { type: [cronogramaAreaSchema], default: [] },
   documentos: { type: [documentoAreaSchema], default: [] },
   indicadoresVinculados: { type: [String], default: [] },
@@ -2211,6 +2220,7 @@ class EmpresaModel {
           convocatoriaEnviada: false,
           fechaConvocatoria: undefined,
           documentos: [],
+          convocatoriaImagenes: [],
           acuerdos: [],
           conclusion: '',
           minuta: '',
@@ -2565,7 +2575,8 @@ class EmpresaModel {
   static async marcarConvocatoriaEnviada(empresaId, reunionId) { return this.updateReunion(empresaId, reunionId, { convocatoriaEnviada: true, fechaConvocatoria: new Date() }); }
 
   static async deleteReunion(empresaId, reunionId) {
-    const reunion = await Reunion.findOne({ _id: reunionId, empresaId }).select('documentos seguimientos.documentos');
+    const reunion = await Reunion.findOne({ _id: reunionId, empresaId })
+      .select('documentos seguimientos.documentos convocatoriaImagenes');
     if (!reunion) {
       const error = new Error('Reunión no encontrada.');
       error.statusCode = 404;
@@ -2575,7 +2586,11 @@ class EmpresaModel {
     if (!result.deletedCount) throw new Error('Reunion no encontrada');
     return {
       id: reunionId,
-      documentos: [...new Set([...(reunion.documentos || []), ...(reunion.seguimientos || []).flatMap(item => item.documentos || [])].map(documento => documento.url).filter(Boolean))]
+      documentos: [...new Set([
+        ...(reunion.documentos || []),
+        ...(reunion.seguimientos || []).flatMap(item => item.documentos || []),
+        ...(reunion.convocatoriaImagenes || [])
+      ].map(documento => documento.url).filter(Boolean))]
     };
   }
 

@@ -4,7 +4,7 @@
   "description": "Backend de Quorum",
   "main": "src/index.js",
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.23.0 <25"
   },
   "scripts": {
     "start": "node src/index.js",

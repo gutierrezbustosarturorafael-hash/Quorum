@@ -71,6 +71,9 @@ const normalizeAreaName = value => String(value || '').trim().toLowerCase()
 
 const spreadsheetTypes = ['XLS', 'XLSX', 'XLSB'];
 const presentationTypes = ['PDF', 'DOC', 'DOCX', 'PPT', 'PPTX'];
+const MAX_CONVOCATION_IMAGES = 3;
+const MAX_CONVOCATION_IMAGE_SIZE = 2 * 1024 * 1024;
+const CONVOCATION_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
 const sortDocumentsForPresentation = documents => [...(documents || [])]
   .filter(document => [...presentationTypes, ...spreadsheetTypes].includes(String(document.tipo || '').toUpperCase()))
@@ -159,6 +162,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
   });
   const [documentArea, setDocumentArea] = useState('');
   const [documentFiles, setDocumentFiles] = useState([]);
+  const [convocationImages, setConvocationImages] = useState([]);
   const [presentationFile, setPresentationFile] = useState(null);
   const [presentationRangesDraft, setPresentationRangesDraft] = useState({});
   const [presentationPreviewPage, setPresentationPreviewPage] = useState(1);
@@ -252,6 +256,27 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
 
   const [newMeeting, setNewMeeting] = useState(emptyMeeting);
   const [followUpData, setFollowUpData] = useState(emptyFollowUp);
+
+  const addConvocationImages = event => {
+    const selectedFiles = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!selectedFiles.length) return;
+    if (convocationImages.length + selectedFiles.length > MAX_CONVOCATION_IMAGES) {
+      alert(`Puedes adjuntar hasta ${MAX_CONVOCATION_IMAGES} imágenes.`);
+      return;
+    }
+    const invalidFile = selectedFiles.find(file => {
+      const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+      return !CONVOCATION_IMAGE_EXTENSIONS.has(extension)
+        || file.size > MAX_CONVOCATION_IMAGE_SIZE
+        || (file.type && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type));
+    });
+    if (invalidFile) {
+      alert('Selecciona imágenes JPG, PNG o WebP de hasta 2 MB cada una.');
+      return;
+    }
+    setConvocationImages(current => [...current, ...selectedFiles]);
+  };
   const [configData, setConfigData] = useState({
     status: 'pendiente',
     resultadoExitoso: false,
@@ -440,7 +465,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
         }))
       };
 
-      const response = await ApiService.createReunion(meetingData);
+      const response = await ApiService.createReunion(meetingData, convocationImages);
 
       if (response.success) {
         const newMeetingObj = {
@@ -457,6 +482,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
         };
         setReuniones(current => [...current, newMeetingObj]);
         setNewMeeting(emptyMeeting);
+        setConvocationImages([]);
         setShowEmployeeSelector(false);
         setEmployeeAreaFilter('');
         setEmployeeNameFilter('');
@@ -1502,6 +1528,41 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
           } className="small py-2">
             Si no seleccionas departamentos ni colaboradores, la reunión se considerará para toda la empresa.
           </Alert>
+        )}
+
+        {!esSeguimiento && (
+          <Form.Group className="mb-3">
+            <Form.Label className="fw-semibold">Imágenes de la convocatoria</Form.Label>
+            <Form.Control
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              onChange={addConvocationImages}
+              disabled={loading || convocationImages.length >= MAX_CONVOCATION_IMAGES}
+              aria-describedby="convocation-image-help"
+            />
+            <Form.Text id="convocation-image-help" className="text-muted">
+              Opcional: hasta 3 imágenes JPG, PNG o WebP, de máximo 2 MB cada una. Se incluirán en el correo de invitación.
+            </Form.Text>
+            {convocationImages.length > 0 && (
+              <ul className="list-group mt-2">
+                {convocationImages.map((file, index) => (
+                  <li key={`${file.name}-${file.lastModified}-${index}`} className="list-group-item d-flex justify-content-between align-items-center gap-2">
+                    <span className="text-break">{file.name}</span>
+                    <Button
+                      type="button"
+                      variant="outline-secondary"
+                      size="sm"
+                      aria-label={`Quitar ${file.name}`}
+                      onClick={() => setConvocationImages(current => current.filter((_, fileIndex) => fileIndex !== index))}
+                    >
+                      Quitar
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Form.Group>
         )}
 
         {!esSeguimiento && (

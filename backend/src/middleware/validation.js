@@ -104,5 +104,6 @@ module.exports = {
   accountSelectionValidation,
   accountUnificationValidation,
   reunionValidation,
-  updateTextValidation
+  updateTextValidation,
+  handleValidation
 };

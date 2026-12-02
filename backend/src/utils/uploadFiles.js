@@ -19,23 +19,25 @@ const createUpload = options => multer({ storage, ...options, limits: { files: 2
 
 const moveUploadedFile = (file, destination) => fs.promises.rename(file.path, destination);
 
-const withUploadedFileCleanup = handler => (req, res, next) => {
+const cleanupUploadedFiles = async req => {
   const uploads = [...(req.files || []), ...(req.file ? [req.file] : [])];
+  await Promise.all(uploads.map(async file => {
+    if (!file.path || path.dirname(path.resolve(file.path)) !== stagingDirectory) return;
+    try {
+      await fs.promises.unlink(file.path);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        console.error('Could not clean temporary upload:', error.message);
+      }
+    }
+  }));
+};
+
+const withUploadedFileCleanup = handler => (req, res, next) => {
   return Promise.resolve()
     .then(() => handler(req, res, next))
     .catch(next)
-    .finally(async () => {
-      await Promise.all(uploads.map(async file => {
-        if (!file.path || path.dirname(path.resolve(file.path)) !== stagingDirectory) return;
-        try {
-          await fs.promises.unlink(file.path);
-        } catch (error) {
-          if (error.code !== 'ENOENT') {
-            console.error('Could not clean temporary upload:', error.message);
-          }
-        }
-      }));
-    });
+    .finally(() => cleanupUploadedFiles(req));
 };
 
-module.exports = { createUpload, moveUploadedFile, withUploadedFileCleanup };
+module.exports = { createUpload, moveUploadedFile, withUploadedFileCleanup, cleanupUploadedFiles };

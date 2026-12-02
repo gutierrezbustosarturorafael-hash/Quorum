@@ -553,7 +553,8 @@ const EmployeePortal = ({ companyId }) => {
       }
       await loadPortal();
     } catch (requestError) {
-      setError(requestError.message || 'No se pudo procesar la cuenta de colaborador.');
+      const requestReference = requestError.requestId ? ` Referencia: ${requestError.requestId}.` : '';
+      setError(`${requestError.message || 'No se pudo procesar la cuenta de colaborador.'}${requestReference}`);
       if (requestError.code === 'EMPLOYEE_ACCOUNT_EXISTS') setAccessMode('login');
     } finally {
       setLoading(false);

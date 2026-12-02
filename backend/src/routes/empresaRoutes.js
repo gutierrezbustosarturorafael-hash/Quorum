@@ -4,6 +4,7 @@ const EmpresaController = require('../controllers/empresaController');
 const authMiddleware = require('../middleware/auth');
 const reviewerAuth = require('../middleware/reviewerAuth');
 const meetingUpload = require('../middleware/meetingUpload');
+const convocationImageUpload = require('../middleware/convocationImageUpload');
 const employeeAuth = require('../middleware/employeeAuth');
 const employeeAssignmentAuth = require('../middleware/employeeAssignmentAuth');
 const employeeSpreadsheetUpload = require('../middleware/employeeSpreadsheetUpload');
@@ -20,7 +21,8 @@ const {
   accountSelectionValidation,
   accountUnificationValidation,
   reunionValidation,
-  updateTextValidation
+  updateTextValidation,
+  handleValidation
 } = require('../middleware/validation');
 
 // ===== RUTAS PUBLICAS =====
@@ -79,6 +81,26 @@ router.delete('/employee/personal-objectives/:objectiveId', employeeAuth, employ
 
 // Reuniones
 router.post('/reuniones', authMiddleware, reunionValidation, EmpresaController.createReunion);
+router.post('/reuniones/con-imagenes', authMiddleware, resourceLimits('upload', 20), uploadBudget, convocationImageUpload, withUploadedFileCleanup(async (req, res, next) => {
+  try {
+    const { meetingData } = req.body || {};
+    const parsedMeetingData = JSON.parse(meetingData);
+    if (!parsedMeetingData || typeof parsedMeetingData !== 'object' || Array.isArray(parsedMeetingData)) {
+      return res.status(400).json({ success: false, message: 'Los datos de la reunión no son válidos.' });
+    }
+    req.body = parsedMeetingData;
+    await Promise.all(reunionValidation.slice(0, -1).map(validation => validation.run(req)));
+    let isValid = false;
+    handleValidation(req, res, () => { isValid = true; });
+    if (isValid) return EmpresaController.createReunion(req, res, next);
+    return undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return res.status(400).json({ success: false, message: 'Los datos de la reunión no son válidos.' });
+    }
+    return next(error);
+  }
+}));
 router.put('/reuniones/:id/repeticion/detener', authMiddleware, EmpresaController.stopWeeklyReunion);
 router.put('/reuniones/:id', authMiddleware, updateTextValidation, EmpresaController.updateReunion);
 router.put('/reuniones/:id/completar', authMiddleware, EmpresaController.completeReunion);

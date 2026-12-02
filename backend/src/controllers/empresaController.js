@@ -16,10 +16,36 @@ const authSecurity = require('../services/authSecurity');
 const sessions = require('../services/sessions');
 const { setSessionCookie, clearSessionCookies } = require('../utils/authCookies');
 const { logRequestError } = require('../utils/requestDiagnostics');
+const detectConvocationImageFormat = require('../utils/convocationImage');
 
 const getStoredMeetingDocumentPath = documento => {
   const meetingsRoot = path.resolve(uploadsRoot, 'reuniones');
   return resolveStoredMeetingDocumentPath(documento.url, meetingsRoot);
+};
+
+const getStoredConvocationImagePath = (image, reunionId) => {
+  const expectedPrefix = `/uploads/reuniones/${String(reunionId)}/`;
+  const filename = String(image.url || '').slice(expectedPrefix.length);
+  if (!String(image.url || '').startsWith(expectedPrefix)
+    || !filename
+    || filename !== path.basename(filename)) {
+    throw new Error('La ruta de la imagen de convocatoria no es válida.');
+  }
+  return getStoredMeetingDocumentPath(image);
+};
+
+const validateConvocationImage = async file => {
+  const extension = path.extname(file.originalname).toLowerCase();
+  const handle = await fs.promises.open(file.path, 'r');
+  let header;
+  try {
+    header = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    header = header.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+  return detectConvocationImageFormat(header, extension, file.mimetype);
 };
 
 const normalizeArea = value => String(value || '').trim().toLowerCase()
@@ -74,7 +100,19 @@ const sendMeetingInvitation = async (empresaId, reunion) => {
     if (!smtpConfig) {
       return { success: false, message: 'La reunión se guardó, pero falta configurar el correo de convocatorias.' };
     }
-    const result = await emailService.sendConvocatoria(reunion, company.nombre || 'Empresa', recipients, smtpConfig);
+    const attachments = (reunion.convocatoriaImagenes || []).map(image => ({
+      filename: image.nombreArchivo,
+      path: getStoredConvocationImagePath(image, reunion._id),
+      cid: image.cid,
+      contentType: image.contentType
+    }));
+    const result = await emailService.sendConvocatoria(
+      reunion,
+      company.nombre || 'Empresa',
+      recipients,
+      smtpConfig,
+      attachments
+    );
     if (result.success) {
       await EmpresaModel.marcarConvocatoriaEnviada(empresaId, reunion._id);
     }
@@ -114,6 +152,12 @@ const protectMeetingDocuments = (reunion, empresaId, sid) => {
   return {
     ...plainMeeting,
     documentos: (plainMeeting.documentos || []).map(documento => protectDocument(documento, empresaId, sid)),
+    convocatoriaImagenes: (plainMeeting.convocatoriaImagenes || []).map(image => ({
+      _id: image._id,
+      nombreArchivo: image.nombreArchivo,
+      contentType: image.contentType,
+      fechaSubida: image.fechaSubida
+    })),
     seguimientos: (plainMeeting.seguimientos || []).map(seguimiento => ({
       ...seguimiento,
       documentos: (seguimiento.documentos || []).map(documento => protectDocument(documento, empresaId, sid))
@@ -683,7 +727,7 @@ class EmpresaController {
         profileComplete: employee.profileComplete
       });
     } catch (error) {
-      console.error('Employee account registration error:', error.message);
+      logRequestError('Employee account registration error', req, error);
       if (error.code === 11000) {
         return res.status(409).json({
           success: false,
@@ -694,7 +738,8 @@ class EmpresaController {
       res.status(error.statusCode || 500).json({
         success: false,
         code: error.code,
-        message: error.statusCode ? error.message : 'No se pudo crear la cuenta de colaborador.'
+        message: error.statusCode ? error.message : 'No se pudo crear la cuenta de colaborador.',
+        requestId: req.requestId
       });
     }
   }
@@ -1248,6 +1293,7 @@ class EmpresaController {
     try {
       const empresaId = req.user.empresaId;
       const data = req.body;
+      const uploadedImages = req.files || [];
 
       if (!data.titulo || !data.fecha || !data.hora) {
         return res.status(400).json({
@@ -1256,13 +1302,59 @@ class EmpresaController {
         });
       }
 
+      const imageFormats = await Promise.all(uploadedImages.map(validateConvocationImage));
       const reunion = await EmpresaModel.createReunion(empresaId, data);
+      const storedImagePaths = [];
+      if (uploadedImages.length) {
+        const reunionDirectory = path.resolve(uploadsRoot, 'reuniones', String(reunion._id));
+        try {
+          await fs.promises.mkdir(reunionDirectory, { recursive: true });
+          reunion.convocatoriaImagenes = [];
+          for (let index = 0; index < uploadedImages.length; index += 1) {
+            const file = uploadedImages[index];
+            const format = imageFormats[index];
+            const imageId = crypto.randomBytes(16).toString('hex');
+            const filename = `${imageId}${format.extension}`;
+            const imageUrl = `/uploads/reuniones/${reunion._id}/${filename}`;
+            const destination = path.join(reunionDirectory, filename);
+            await moveUploadedFile(file, destination);
+            storedImagePaths.push(destination);
+            const originalName = String(file.originalname || `imagen${format.extension}`)
+              .split(/[\\/]/)
+              .pop()
+              .replace(/[\u0000-\u001f\u007f]/g, '')
+              .slice(0, 120) || `imagen${format.extension}`;
+            reunion.convocatoriaImagenes.push({
+              nombreArchivo: originalName,
+              contentType: format.contentType,
+              url: imageUrl,
+              cid: `${imageId}@quorum.local`
+            });
+          }
+          await reunion.save();
+        } catch (error) {
+          await Promise.all(storedImagePaths.map(filePath => removeStoredFile(filePath).catch(cleanupError => {
+            if (cleanupError.code !== 'ENOENT') {
+              console.error('Could not remove failed convocation image:', cleanupError.message);
+            }
+          })));
+          await fs.promises.rmdir(reunionDirectory).catch(cleanupError => {
+            if (cleanupError.code !== 'ENOENT' && cleanupError.code !== 'ENOTEMPTY') {
+              console.error('Could not remove meeting image directory after upload failed:', cleanupError.message);
+            }
+          });
+          await EmpresaModel.deleteReunion(empresaId, reunion._id).catch(cleanupError => {
+            console.error('Could not remove meeting after image upload failed:', cleanupError.message);
+          });
+          throw error;
+        }
+      }
 
       const invitation = await sendMeetingInvitation(empresaId, reunion);
 
       res.status(201).json({
         success: true,
-        data: reunion,
+        data: protectMeetingDocuments(reunion, empresaId, req.user.sid),
         convocatoriaEnviada: invitation.success,
         convocatoriaMensaje: invitation.message
       });

@@ -30,6 +30,41 @@ describe('cookie session API', () => {
     expect(options.credentials).toBe('include');
     expect(options.body.get('archivo')).toBe(file);
   });
+  it('sends meeting images as multipart without overriding the browser boundary', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    const image = new File(['image'], 'agenda.png', { type: 'image/png' });
+    await ApiService.createReunion({ titulo: 'Revisión' }, [image]);
+    const [url, options] = fetch.mock.calls[0];
+    expect(url).toContain('/reuniones/con-imagenes');
+    expect(options.body.get('meetingData')).toBe(JSON.stringify({ titulo: 'Revisión' }));
+    expect(options.body.getAll('imagenes')).toEqual([image]);
+    expect(Object.keys(options.headers).map(key => key.toLowerCase())).not.toContain('content-type');
+  });
+  it('preserves the server reference when collaborator registration fails', async () => {
+    const fetch = vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ message: 'No se pudo crear la cuenta de colaborador.', requestId: 'request-123' })
+    }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(ApiService.registerEmployeeAccount({ email: 'person@example.com' }))
+      .rejects.toMatchObject({ requestId: 'request-123' });
+  });
+  it('does not describe explicit credential errors as expired sessions', async () => {
+    const fetch = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ message: 'La contraseña no coincide con la cuenta de colaborador existente.' })
+    }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(ApiService.registerEmployeeAccount({ email: 'person@example.com' }))
+      .rejects.toMatchObject({
+        message: 'La contraseña no coincide con la cuenta de colaborador existente.'
+      });
+  });
   it('sends the selected company when logging in with a shared employee identity', async () => {
     const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
     vi.stubGlobal('fetch', fetch);
