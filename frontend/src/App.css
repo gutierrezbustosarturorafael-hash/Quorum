@@ -3901,6 +3901,31 @@ body.employee-portal-theme-dark .company-org-tree {
   gap: 0.4rem;
 }
 
+.employee-personal-meeting-modal .modal-content > form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.employee-personal-meeting-modal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.employee-objective-history summary {
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.employee-objective-history ol {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
 .employee-empty-state {
   align-items: center;
   background: var(--employee-surface);

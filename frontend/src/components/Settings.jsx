@@ -3,16 +3,37 @@ import { Alert, Badge, Card, Form, Button, Row, Col, Spinner, Modal } from 'reac
 import CompanyInfo from './CompanyInfo';
 import ApiService from '../services/apiService';
 
-const getDepartmentSubareas = (directivos = [], department = '', currentSubarea = '') => {
-  const normalizedDepartment = String(department).trim().toLowerCase();
-  const subareas = directivos
-    .filter(directivo => String(directivo.area || '').trim().toLowerCase() === normalizedDepartment)
-    .flatMap(directivo => directivo.subareas || []);
-  const choices = [...new Set(subareas.map(area => String(area).trim()).filter(Boolean))];
+const normalizeDepartment = value => String(value || '')
+  .trim()
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase();
+
+const getDepartmentSubareas = (directivos = [], department = '', currentSubarea = '', registeredSubareas = []) => {
+  const normalizedDepartment = normalizeDepartment(department);
+  const subareas = [
+    ...directivos
+    .filter(directivo => normalizeDepartment(directivo.area) === normalizedDepartment)
+    .flatMap(directivo => directivo.subareas || []),
+    ...registeredSubareas
+      .filter(item => normalizeDepartment(item.area) === normalizedDepartment)
+      .flatMap(item => item.subareas || [])
+  ];
+  const choices = [...new Map(subareas
+    .map(area => String(area).trim())
+    .filter(Boolean)
+    .map(area => [normalizeDepartment(area), area])).values()];
   if (!choices.length && currentSubarea) {
     choices.push(currentSubarea);
   }
   return choices;
+};
+
+const formatProgressTimestamp = value => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? 'Fecha no disponible'
+    : date.toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' });
 };
 
 const getDirectorAssignedAreas = (directivos = [], excludedEmail = '') => {
@@ -43,11 +64,16 @@ const Settings = ({
   const [employeeMessage, setEmployeeMessage] = useState('');
   const [employeeMessageIsError, setEmployeeMessageIsError] = useState(false);
   const [creatingEmployee, setCreatingEmployee] = useState(false);
+  const [subareaDepartment, setSubareaDepartment] = useState('');
+  const [subareaNamesDraft, setSubareaNamesDraft] = useState('');
+  const [savingSubareas, setSavingSubareas] = useState(false);
+  const [subareaError, setSubareaError] = useState('');
+  const [subareaMessage, setSubareaMessage] = useState('');
   const [deletingEmployeeId, setDeletingEmployeeId] = useState('');
   const [managingObjectivesEmployee, setManagingObjectivesEmployee] = useState(null);
   const [managedObjectives, setManagedObjectives] = useState([]);
   const [managedObjectiveDraft, setManagedObjectiveDraft] = useState({
-    id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: ''
+    id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, notaAvance: '', tasks: ''
   });
   const [managedObjectiveError, setManagedObjectiveError] = useState('');
   const [loadingManagedObjectives, setLoadingManagedObjectives] = useState(false);
@@ -112,6 +138,53 @@ const Settings = ({
     } catch (error) {
       setInviteCodeError('');
       setInviteCodeMessage('No se pudo copiar automáticamente. Selecciona el código y cópialo manualmente.');
+    }
+  };
+
+  const selectSubareaDepartment = department => {
+    const subareas = (companyData?.subareasRegistradas || [])
+      .find(item => normalizeDepartment(item.area) === normalizeDepartment(department))
+      ?.subareas || [];
+    setSubareaDepartment(department);
+    setSubareaNamesDraft(subareas.join('\n'));
+    setSubareaError('');
+    setSubareaMessage('');
+  };
+
+  const saveDepartmentSubareas = async event => {
+    event.preventDefault();
+    const area = String(subareaDepartment || '').trim();
+    if (!area) {
+      setSubareaError('Selecciona un departamento para administrar sus subáreas.');
+      return;
+    }
+    const names = [...new Map(subareaNamesDraft
+      .split('\n')
+      .map(item => item.trim())
+      .filter(Boolean)
+      .map(name => [normalizeDepartment(name), name])).values()];
+    if (names.length > 30 || names.some(name => name.length > 120)) {
+      setSubareaError('Registra hasta 30 subáreas por departamento y usa nombres de hasta 120 caracteres.');
+      return;
+    }
+    setSavingSubareas(true);
+    setSubareaError('');
+    setSubareaMessage('');
+    const nextSubareas = (companyData?.subareasRegistradas || [])
+      .filter(item => normalizeDepartment(item.area) !== normalizeDepartment(area));
+    if (names.length) nextSubareas.push({ area, subareas: names });
+    try {
+      const response = await ApiService.updateEmpresa({ subareasRegistradas: nextSubareas });
+      const updatedCompany = response.empresaCompleta?.empresa || response.data || {};
+      setCompanyData(current => ({
+        ...current,
+        subareasRegistradas: updatedCompany.subareasRegistradas || nextSubareas
+      }));
+      setSubareaMessage('Se guardaron las subáreas del departamento.');
+    } catch (requestError) {
+      setSubareaError(requestError.message || 'No se pudieron guardar las subáreas.');
+    } finally {
+      setSavingSubareas(false);
     }
   };
 
@@ -180,9 +253,10 @@ const Settings = ({
         descripcion: objective.descripcion || '',
         prioridad: objective.prioridad || 'media',
         progreso: Number(objective.progreso) || 0,
+        notaAvance: '',
         tasks: (objective.tasks || []).join('\n')
       }
-      : { id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: '' });
+      : { id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, notaAvance: '', tasks: '' });
   };
 
   const saveManagedObjective = async event => {
@@ -195,6 +269,7 @@ const Settings = ({
     const data = {
       ...draft,
       progreso,
+      notaAvance: draft.notaAvance.trim(),
       status: progreso >= 100 ? 'completado' : progreso > 0 ? 'en-progreso' : 'pendiente',
       tasks: draft.tasks.split('\n').map(task => task.trim()).filter(Boolean)
     };
@@ -205,7 +280,7 @@ const Settings = ({
       setManagedObjectives(current => id
         ? current.map(objective => String(objective._id || objective.id) === String(id) ? response.data : objective)
         : [response.data, ...current]);
-      setManagedObjectiveDraft({ id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: '' });
+      setManagedObjectiveDraft({ id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, notaAvance: '', tasks: '' });
     } catch (error) {
       setManagedObjectiveError(error.message || 'No se pudo guardar el indicador asignado.');
     } finally {
@@ -630,6 +705,48 @@ const Settings = ({
             <p className="text-muted small mb-0">Las personas agregadas aquí y las que se registran con el código de empresa comparten este directorio. Al agregarlas, se crea una cuenta con una contraseña inicial que podrás compartirles.</p>
           </div>
         </div>
+        <Form onSubmit={saveDepartmentSubareas} className="border rounded p-3 mb-4">
+          <h6>Subáreas por departamento</h6>
+          <p className="small text-muted">
+            Administra las subáreas directamente como organizador; no necesitas asignar el rol de directivo a quien las utiliza.
+            Escribe una subárea por línea.
+          </p>
+          {subareaError && <Alert variant="danger">{subareaError}</Alert>}
+          {subareaMessage && <Alert variant="success">{subareaMessage}</Alert>}
+          <Row className="g-3 align-items-end">
+            <Col md={5}>
+              <Form.Group>
+                <Form.Label>Departamento</Form.Label>
+                <Form.Select
+                  value={subareaDepartment}
+                  onChange={event => selectSubareaDepartment(event.target.value)}
+                  required
+                >
+                  <option value="">Selecciona un departamento</option>
+                  {(companyData?.departamentos || []).map(area => <option key={area} value={area}>{area}</option>)}
+                </Form.Select>
+              </Form.Group>
+            </Col>
+            <Col md={7}>
+              <Form.Group>
+                <Form.Label>Subáreas</Form.Label>
+                <Form.Control
+                  as="textarea"
+                  rows={3}
+                  maxLength={4000}
+                  value={subareaNamesDraft}
+                  onChange={event => setSubareaNamesDraft(event.target.value)}
+                  disabled={!subareaDepartment || savingSubareas}
+                />
+              </Form.Group>
+            </Col>
+            <Col xs={12}>
+              <Button type="submit" disabled={!subareaDepartment || savingSubareas}>
+                {savingSubareas ? <><Spinner size="sm" className="me-2" />Guardando...</> : 'Guardar subáreas'}
+              </Button>
+            </Col>
+          </Row>
+        </Form>
         <Form onSubmit={addEmployee} className="border rounded p-3 mb-4">
           <h6>Agregar una persona</h6>
           <Row>
@@ -713,7 +830,12 @@ const Settings = ({
                   disabled={!newEmployee.area}
                 >
                   <option value="">Sin subárea</option>
-                  {getDepartmentSubareas(companyData?.directivos, newEmployee.area).map(subarea => (
+                  {getDepartmentSubareas(
+                    companyData?.directivos,
+                    newEmployee.area,
+                    '',
+                    companyData?.subareasRegistradas
+                  ).map(subarea => (
                     <option key={subarea} value={subarea}>{subarea}</option>
                   ))}
                 </Form.Select>
@@ -841,7 +963,12 @@ const Settings = ({
                         ? (
                           <Form.Select aria-label="Subárea del colaborador" value={employeeDraft.subarea} onChange={event => setEmployeeDraft(current => ({ ...current, subarea: event.target.value }))}>
                             <option value="">Sin subárea</option>
-                            {getDepartmentSubareas(companyData.directivos, employeeDraft.area, employeeDraft.subarea).map(subarea => <option key={subarea} value={subarea}>{subarea}</option>)}
+                            {getDepartmentSubareas(
+                              companyData.directivos,
+                              employeeDraft.area,
+                              employeeDraft.subarea,
+                              companyData.subareasRegistradas
+                            ).map(subarea => <option key={subarea} value={subarea}>{subarea}</option>)}
                           </Form.Select>
                         )
                         : empleado.subarea || '—'}</td>
@@ -1005,6 +1132,8 @@ const Settings = ({
       }}
       centered
       size="lg"
+      scrollable
+      className="employee-personal-meeting-modal"
     >
       <Form onSubmit={saveManagedObjective}>
         <Modal.Header closeButton>
@@ -1035,6 +1164,25 @@ const Settings = ({
                       </div>
                       <div className="small text-muted">{objective.area} · {objective.progreso || 0}% de avance</div>
                       {objective.descripcion && <div className="small mt-1">{objective.descripcion}</div>}
+                      <details className="employee-objective-history mt-2">
+                        <summary>Historial de avance ({(objective.historialProgreso || []).length})</summary>
+                        {(objective.historialProgreso || []).length ? (
+                          <ol className="mb-0 mt-2 ps-3">
+                            {[...objective.historialProgreso]
+                              .sort((left, right) => new Date(right.registradoEn) - new Date(left.registradoEn))
+                              .map((entry, index) => (
+                                <li key={`${objective._id || objective.id}-history-${entry._id || index}`}>
+                                  <strong>{entry.progreso}%</strong>
+                                  <span> · {formatProgressTimestamp(entry.registradoEn)}</span>
+                                  {entry.registradoPor && <span> · {entry.registradoPor === 'organizador' ? 'Organizador' : 'Colaborador'}</span>}
+                                  {entry.nota && <div>{entry.nota}</div>}
+                                </li>
+                              ))}
+                          </ol>
+                        ) : (
+                          <p className="small text-muted mt-2 mb-0">El historial se registrará a partir del próximo avance.</p>
+                        )}
+                      </details>
                     </div>
                     <div className="d-flex gap-2">
                       <Button type="button" size="sm" variant="outline-primary" onClick={() => openManagedObjectiveForm(objective)}>Editar</Button>
@@ -1098,6 +1246,17 @@ const Settings = ({
                   />
                 </Form.Group>
               </div>
+              <Form.Group className="mt-3">
+                <Form.Label>Nota del avance <span className="text-muted">(opcional)</span></Form.Label>
+                <Form.Control
+                  as="textarea"
+                  rows={2}
+                  maxLength={500}
+                  value={managedObjectiveDraft.notaAvance}
+                  onChange={event => setManagedObjectiveDraft(current => ({ ...current, notaAvance: event.target.value }))}
+                  placeholder="Describe qué cambió o qué se logró desde el último registro"
+                />
+              </Form.Group>
               <Form.Group className="mt-3">
                 <Form.Label>Pasos a seguir <span className="text-muted">(uno por línea)</span></Form.Label>
                 <Form.Control

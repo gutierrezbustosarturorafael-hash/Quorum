@@ -15,6 +15,12 @@ const getTodayLocalDate = () => {
   const offset = date.getTimezoneOffset() * 60000;
   return new Date(date.getTime() - offset).toISOString().slice(0, 10);
 };
+const formatProgressTimestamp = value => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? 'Fecha no disponible'
+    : date.toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' });
+};
 const getInitials = value => String(value || 'Q')
   .trim()
   .split(/\s+/)
@@ -281,6 +287,7 @@ const EmployeePortal = ({ companyId }) => {
     descripcion: '',
     prioridad: 'media',
     progreso: 0,
+    notaAvance: '',
     tasks: ''
   });
 
@@ -853,9 +860,10 @@ const EmployeePortal = ({ companyId }) => {
         descripcion: objective.descripcion || '',
         prioridad: objective.prioridad || 'media',
         progreso: Number(objective.progreso) || 0,
+        notaAvance: '',
         tasks: (objective.tasks || []).join('\n')
       }
-      : { id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: '' });
+      : { id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, notaAvance: '', tasks: '' });
     setShowPersonalObjectiveForm(true);
   };
 
@@ -869,6 +877,7 @@ const EmployeePortal = ({ companyId }) => {
     const objectiveData = {
       ...draft,
       progreso,
+      notaAvance: draft.notaAvance.trim(),
       status: progreso >= 100 ? 'completado' : progreso > 0 ? 'en-progreso' : 'pendiente',
       tasks: draft.tasks.split('\n').map(task => task.trim()).filter(Boolean)
     };
@@ -1780,6 +1789,8 @@ const EmployeePortal = ({ companyId }) => {
                     {personalObjectives.map(objective => {
                       const objectiveId = objective._id || objective.id;
                       const progress = Math.min(100, Math.max(0, Number(objective.progreso) || 0));
+                      const history = [...(objective.historialProgreso || [])]
+                        .sort((left, right) => new Date(right.registradoEn) - new Date(left.registradoEn));
                       return (
                         <div className="col-lg-6" key={objectiveId}>
                           <Card className="employee-objectives-card h-100">
@@ -1827,6 +1838,23 @@ const EmployeePortal = ({ companyId }) => {
                                   {objective.tasks.map((task, index) => <li key={`${objectiveId}-task-${index}`}>{task}</li>)}
                                 </ul>
                               )}
+                              <details className="employee-objective-history mt-3">
+                                <summary>Historial de avance ({history.length})</summary>
+                                {history.length ? (
+                                  <ol className="mb-0 mt-2 ps-3">
+                                    {history.map((entry, index) => (
+                                      <li key={`${objectiveId}-history-${entry._id || index}`}>
+                                        <strong>{entry.progreso}%</strong>
+                                        <span> · {formatProgressTimestamp(entry.registradoEn)}</span>
+                                        {entry.registradoPor && <span> · {entry.registradoPor === 'organizador' ? 'Organizador' : 'Colaborador'}</span>}
+                                        {entry.nota && <div>{entry.nota}</div>}
+                                      </li>
+                                    ))}
+                                  </ol>
+                                ) : (
+                                  <p className="small text-muted mt-2 mb-0">El historial se registrará a partir del próximo avance.</p>
+                                )}
+                              </details>
                             </Card.Body>
                           </Card>
                         </div>
@@ -1929,6 +1957,7 @@ const EmployeePortal = ({ companyId }) => {
             if (!savingPersonalMeeting) setShowPersonalMeetingForm(false);
           }}
           centered
+          scrollable
           className="employee-personal-meeting-modal"
         >
           <Form onSubmit={savePersonalMeeting}>
@@ -2020,6 +2049,7 @@ const EmployeePortal = ({ companyId }) => {
             if (!savingPersonalObjective) setShowPersonalObjectiveForm(false);
           }}
           centered
+          scrollable
           className="employee-personal-meeting-modal"
         >
           <Form onSubmit={savePersonalObjective}>
@@ -2076,6 +2106,17 @@ const EmployeePortal = ({ companyId }) => {
                   />
                 </Form.Group>
               </div>
+              <Form.Group className="mb-3">
+                <Form.Label>Nota del avance <span className="text-muted">(opcional)</span></Form.Label>
+                <Form.Control
+                  as="textarea"
+                  rows={2}
+                  maxLength={500}
+                  value={personalObjectiveDraft.notaAvance}
+                  onChange={event => setPersonalObjectiveDraft(current => ({ ...current, notaAvance: event.target.value }))}
+                  placeholder="Describe qué cambió o qué se logró desde el último registro"
+                />
+              </Form.Group>
               <Form.Group>
                 <Form.Label>Pasos a seguir <span className="text-muted">(uno por línea, opcional)</span></Form.Label>
                 <Form.Control
@@ -2212,6 +2253,7 @@ const EmployeePortal = ({ companyId }) => {
           backdrop={profileNeedsCompletion ? 'static' : true}
           keyboard={!profileNeedsCompletion}
           onHide={() => setEditingProfile(false)}
+          scrollable
         >
           <Modal.Header>
             <Modal.Title>{profileNeedsCompletion ? 'Completa tu perfil para continuar' : 'Editar mis datos'}</Modal.Title>
@@ -2271,7 +2313,7 @@ const EmployeePortal = ({ companyId }) => {
                     ))}
                   </Form.Select>
                   {profileForm.area && !subareasForArea(profileForm.area).length && (
-                    <Form.Text className="text-muted">Si tu área tiene subáreas, su responsable debe registrarlas primero.</Form.Text>
+                    <Form.Text className="text-muted">Si tu área tiene subáreas, pide al organizador que las registre en Configuración → Empresa → Colaboradores y directivos.</Form.Text>
                   )}
                 </Form.Group>
               )}

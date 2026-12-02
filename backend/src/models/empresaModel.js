@@ -189,6 +189,10 @@ const empresaSchema = new mongoose.Schema({
   metas: { type: [String], default: [] },
   indicadores: { type: [String], default: [] },
   departamentos: { type: [String], default: [] },
+  subareasRegistradas: [{
+    area: { type: String, required: true, trim: true },
+    subareas: { type: [String], default: [] }
+  }],
   directivos: { type: [directivoSchema], default: [] },
   objetivos: { type: [objetivoSchema], default: [] },
   codigoInvitacion: { type: String, unique: true, sparse: true },
@@ -266,6 +270,12 @@ const indicadorPersonalEmpleadoSchema = new mongoose.Schema({
   progreso: { type: Number, default: 0, min: 0, max: 100 },
   status: { type: String, enum: ['pendiente', 'en-progreso', 'completado'], default: 'pendiente' },
   tasks: { type: [String], default: [] },
+  historialProgreso: [{
+    progreso: { type: Number, required: true, min: 0, max: 100 },
+    nota: { type: String, default: '', trim: true, maxlength: 500 },
+    registradoPor: { type: String, enum: ['empleado', 'organizador'], required: true },
+    registradoEn: { type: Date, default: Date.now }
+  }],
   creadoPor: { type: String, enum: ['empleado', 'organizador'], required: true }
 }, { timestamps: true });
 
@@ -622,7 +632,7 @@ class EmpresaModel {
 
   static async addEmployeeToManagedArea(empresaId, managerId, profile) {
     const manager = await Empleado.findOne({ _id: managerId, empresaId });
-    const company = await Empresa.findById(empresaId).select('departamentos directivos');
+    const company = await Empresa.findById(empresaId).select('departamentos directivos subareasRegistradas');
     if (!manager || !company
       || manager.rol !== 'directivo'
       || (!manager.esJefeEmpresa && !manager.esJefeDepartamento && !manager.dirigeSubareas)) {
@@ -654,8 +664,8 @@ class EmpresaModel {
     if (subarea) {
       const registeredSubareas = this.getSubareasPorDepartamento([
         ...(company.directivos || []),
-        ...(await Empleado.find({ empresaId, dirigeSubareas: true }).select('area subareas').lean())
-      ]);
+        ...(await Empleado.find({ empresaId, dirigeSubareas: true }).select('area areasACargo subareas').lean())
+      ], company.subareasRegistradas || []);
       const areaSubareas = Object.entries(registeredSubareas)
         .find(([department]) => normalizeArea(department) === normalizedArea)?.[1] || [];
       if (!areaSubareas.some(item => normalizeArea(item) === normalizeArea(subarea))) {
@@ -712,7 +722,7 @@ class EmpresaModel {
   }
 
   static async getCompanyOrganizationChart(empresaId) {
-    const company = await Empresa.findById(empresaId).select('departamentos directivos').lean();
+    const company = await Empresa.findById(empresaId).select('departamentos directivos subareasRegistradas').lean();
     if (!company) return [];
     const employees = await Empleado.find({ empresaId })
       .select('nombre email rol area areasACargo subarea esJefeDepartamento esJefeEmpresa subareas tieneCuenta asignacionConfirmada')
@@ -759,6 +769,9 @@ class EmpresaModel {
       );
       const subareaNames = [...new Set([
         ...directors.flatMap(director => director.subareas || []),
+        ...(company.subareasRegistradas || [])
+          .filter(item => normalizeArea(item.area) === departmentKey)
+          .flatMap(item => item.subareas || []),
         ...areaEmployees.map(employee => employee.subarea)
       ].map(item => String(item || '').trim()).filter(Boolean))];
       const subareas = subareaNames.map(name => ({
@@ -780,6 +793,7 @@ class EmpresaModel {
   }
 
   static async createEmployeePersonalObjective(empresaId, empleadoId, area, data, creadoPor) {
+    const progreso = Number(data.progreso) || 0;
     const objective = new IndicadorPersonalEmpleado({
       empresaId,
       empleadoId,
@@ -787,20 +801,35 @@ class EmpresaModel {
       nombre: String(data.nombre || '').trim(),
       descripcion: String(data.descripcion || '').trim(),
       prioridad: data.prioridad || 'media',
-      progreso: Number(data.progreso) || 0,
+      progreso,
       status: data.status || 'pendiente',
       tasks: Array.isArray(data.tasks) ? data.tasks : [],
+      historialProgreso: [{
+        progreso,
+        nota: String(data.notaAvance || '').trim() || 'Avance inicial',
+        registradoPor: creadoPor
+      }],
       creadoPor
     });
     return objective.save();
   }
 
-  static async updateEmployeePersonalObjective(empresaId, empleadoId, objectiveId, data) {
+  static async updateEmployeePersonalObjective(empresaId, empleadoId, objectiveId, data, registradoPor = 'empleado') {
     const objective = await IndicadorPersonalEmpleado.findOne({ _id: objectiveId, empresaId, empleadoId });
     if (!objective) {
       const error = new Error('No se encontró ese indicador personal.');
       error.statusCode = 404;
       throw error;
+    }
+    const nextProgress = data.progreso === undefined ? objective.progreso : Number(data.progreso);
+    const progressNote = String(data.notaAvance || '').trim();
+    if ((data.progreso !== undefined && nextProgress !== Number(objective.progreso)) || progressNote) {
+      objective.historialProgreso = objective.historialProgreso || [];
+      objective.historialProgreso.push({
+        progreso: nextProgress,
+        nota: progressNote,
+        registradoPor
+      });
     }
     ['nombre', 'descripcion', 'prioridad', 'progreso', 'status', 'tasks'].forEach(field => {
       if (data[field] !== undefined) objective[field] = data[field];
@@ -1009,14 +1038,22 @@ class EmpresaModel {
     };
   }
 
-  static getSubareasPorDepartamento(directivos = []) {
+  static getSubareasPorDepartamento(directivos = [], subareasRegistradas = []) {
     const subareasByDepartment = {};
-    directivos.forEach(directivo => {
+    const departmentNames = new Map();
+    const sources = [
+      ...directivos,
+      ...subareasRegistradas.map(item => ({ area: item.area, subareas: item.subareas || [] }))
+    ];
+    sources.forEach(directivo => {
       const areas = [...new Set([directivo.area, ...(directivo.areasACargo || [])]
         .map(area => String(area || '').trim())
         .filter(Boolean))];
       areas.forEach(area => {
-        const existing = subareasByDepartment[area] || [];
+        const key = normalizeArea(area);
+        const departmentName = departmentNames.get(key) || area;
+        departmentNames.set(key, departmentName);
+        const existing = subareasByDepartment[departmentName] || [];
         const combined = [...existing, ...(directivo.subareas || [])]
           .map(subarea => String(subarea).trim())
           .filter(Boolean);
@@ -1025,17 +1062,18 @@ class EmpresaModel {
           const key = normalizeArea(subarea);
           if (!uniqueSubareas.has(key)) uniqueSubareas.set(key, subarea);
         });
-        subareasByDepartment[area] = [...uniqueSubareas.values()];
+        subareasByDepartment[departmentName] = [...uniqueSubareas.values()];
       });
     });
     return subareasByDepartment;
   }
 
   static async getEmployeePortalData(empresaId) {
-    const empresa = await Empresa.findById(empresaId).select('nombre representanteLegal departamentos directivos');
+    const empresa = await Empresa.findById(empresaId)
+      .select('nombre representanteLegal departamentos directivos subareasRegistradas');
     if (!empresa) return null;
     const empleadosDirectivos = await Empleado.find({ empresaId, dirigeSubareas: true })
-      .select('area subareas')
+      .select('area areasACargo subareas')
       .lean();
     const directivosConSubareas = [...(empresa.directivos || []), ...empleadosDirectivos];
     return {
@@ -1044,7 +1082,10 @@ class EmpresaModel {
         nombre: empresa.nombre,
         representanteLegal: empresa.representanteLegal,
         departamentos: empresa.departamentos,
-        subareasPorDepartamento: this.getSubareasPorDepartamento(directivosConSubareas)
+        subareasPorDepartamento: this.getSubareasPorDepartamento(
+          directivosConSubareas,
+          empresa.subareasRegistradas || []
+        )
       },
       organigrama: [],
       reuniones: []
@@ -1054,14 +1095,14 @@ class EmpresaModel {
   static async getEmployeeCompanyByCode(companyCode) {
     const empresa = await Empresa.findOne({
       codigoInvitacion: String(companyCode || '').trim().toUpperCase()
-    }).select('_id nombre departamentos directivos');
+    }).select('_id nombre departamentos directivos subareasRegistradas');
     if (!empresa) {
       const error = new Error('El código de invitación no existe. Verifica el código con el organizador.');
       error.statusCode = 404;
       throw error;
     }
     const empleadosDirectivos = await Empleado.find({ empresaId: empresa._id, dirigeSubareas: true })
-      .select('area subareas')
+      .select('area areasACargo subareas')
       .lean();
     return {
       id: empresa._id,
@@ -1070,14 +1111,14 @@ class EmpresaModel {
       subareasPorDepartamento: this.getSubareasPorDepartamento([
         ...(empresa.directivos || []),
         ...empleadosDirectivos
-      ]),
+      ], empresa.subareasRegistradas || []),
       organigrama: []
     };
   }
 
   static async registerEmpleado({ companyCode, nombre, email, password, area, subarea, verifiedCompanyAccountId }) {
     const empresa = await Empresa.findOne({ codigoInvitacion: String(companyCode || '').trim().toUpperCase() })
-      .select('_id departamentos directivos verificacion.estado');
+      .select('_id departamentos directivos subareasRegistradas verificacion.estado');
     if (!empresa) {
       const error = new Error('El código de invitación no existe. Solicita el código vigente al organizador.');
       error.statusCode = 404;
@@ -1104,7 +1145,7 @@ class EmpresaModel {
     const subareasByDepartment = this.getSubareasPorDepartamento([
       ...(empresa.directivos || []),
       ...subareaManagers
-    ]);
+    ], empresa.subareasRegistradas || []);
     const registeredSubareas = Object.entries(subareasByDepartment)
       .find(([department]) => normalizeArea(department) === normalizedArea)?.[1] || [];
     if (registeredSubareas.length && !selectedSubarea) {
@@ -1455,7 +1496,8 @@ class EmpresaModel {
       error.statusCode = 404;
       throw error;
     }
-    const empresa = await Empresa.findById(empleado.empresaId).select('departamentos directivos');
+    const empresa = await Empresa.findById(empleado.empresaId)
+      .select('departamentos directivos subareasRegistradas');
     if (!empresa) {
       const error = new Error('La empresa vinculada ya no existe.');
       error.statusCode = 404;
@@ -1530,7 +1572,10 @@ class EmpresaModel {
       error.statusCode = 400;
       throw error;
     }
-    const registeredSubareas = this.getSubareasPorDepartamento(empresa.directivos || []);
+    const registeredSubareas = this.getSubareasPorDepartamento(
+      empresa.directivos || [],
+      empresa.subareasRegistradas || []
+    );
     const areaSubareas = Object.entries(registeredSubareas)
       .find(([department]) => normalizeArea(department) === normalizeArea(area))?.[1] || [];
     const dirigeSubareas = Boolean(empleado.dirigeSubareas);
@@ -1674,17 +1719,17 @@ class EmpresaModel {
       || !(employeeProfile.esJefeEmpresa || employeeProfile.esJefeDepartamento || employeeProfile.dirigeSubareas)) {
       return [];
     }
-    const company = await Empresa.findById(empresaId).select('objetivos directivos');
+    const company = await Empresa.findById(empresaId).select('objetivos directivos subareasRegistradas');
     if (!company) return [];
     if (employeeProfile.esJefeEmpresa) {
       const empleadosDirectivos = await Empleado.find({ empresaId, dirigeSubareas: true })
-        .select('area subareas')
+        .select('area areasACargo subareas')
         .lean();
       const subareas = new Set(
         Object.values(this.getSubareasPorDepartamento([
           ...(company.directivos || []),
           ...empleadosDirectivos
-        ]))
+        ], company.subareasRegistradas || []))
           .flat()
           .map(normalizeArea)
       );
@@ -1725,7 +1770,8 @@ class EmpresaModel {
       error.statusCode = 404;
       throw error;
     }
-    const empresa = await Empresa.findById(empresaId).select('departamentos directivos');
+    const empresa = await Empresa.findById(empresaId)
+      .select('departamentos directivos subareasRegistradas');
     const area = String(profile.area || '').trim();
     const subarea = String(profile.subarea || '').trim();
     const rol = String(profile.rol || '').trim();
@@ -1758,7 +1804,10 @@ class EmpresaModel {
       error.statusCode = 400;
       throw error;
     }
-    const registeredSubareas = this.getSubareasPorDepartamento(empresa?.directivos || []);
+    const registeredSubareas = this.getSubareasPorDepartamento(
+      empresa?.directivos || [],
+      empresa?.subareasRegistradas || []
+    );
     const areaSubareas = Object.entries(registeredSubareas)
       .find(([department]) => normalizeArea(department) === normalizeArea(area))?.[1] || [];
     const managerSubareas = rol === 'directivo' && profile.dirigeSubareas
@@ -1820,7 +1869,8 @@ class EmpresaModel {
   }
 
   static async createManualEmpleado(empresaId, profile) {
-    const empresa = await Empresa.findById(empresaId).select('departamentos directivos');
+    const empresa = await Empresa.findById(empresaId)
+      .select('departamentos directivos subareasRegistradas');
     if (!empresa) {
       const error = new Error('No se encontró la empresa.');
       error.statusCode = 404;
@@ -1879,6 +1929,23 @@ class EmpresaModel {
     }
     const subareas = [...new Set((Array.isArray(profile.subareas) ? profile.subareas : [])
       .map(item => String(item).trim()).filter(Boolean))];
+    const subarea = String(profile.subarea || '').trim();
+    if (subarea) {
+      const subareaManagers = await Empleado.find({ empresaId, dirigeSubareas: true })
+        .select('area areasACargo subareas')
+        .lean();
+      const registeredSubareas = this.getSubareasPorDepartamento([
+        ...(empresa.directivos || []),
+        ...subareaManagers
+      ], empresa.subareasRegistradas || []);
+      const areaSubareas = Object.entries(registeredSubareas)
+        .find(([department]) => normalizeArea(department) === normalizeArea(area))?.[1] || [];
+      if (!areaSubareas.some(item => normalizeArea(item) === normalizeArea(subarea))) {
+        const error = new Error('Selecciona una subárea registrada para el departamento.');
+        error.statusCode = 400;
+        throw error;
+      }
+    }
     if (rol === 'directivo' && profile.dirigeSubareas && !subareas.length) {
       const error = new Error('Agrega al menos una subárea o desactiva la opción de dirigir subáreas.');
       error.statusCode = 400;
@@ -1914,6 +1981,7 @@ class EmpresaModel {
       tieneCuenta: true,
       rol,
       area,
+      subarea,
       areasACargo: rol === 'directivo'
         ? [...new Set([area, ...areasACargo].filter(Boolean))]
         : [],
@@ -2331,7 +2399,77 @@ class EmpresaModel {
         data.directivos = directivos;
       }
 
-      const campos = ['nombre', 'tipoPersona', 'razonSocial', 'rfc', 'domicilioFiscal', 'regimenFiscal', 'representanteLegal', 'telefonoContacto', 'mision', 'vision', 'valores', 'estrategias', 'metas', 'indicadores', 'departamentos', 'directivos'];
+      if (data.subareasRegistradas !== undefined) {
+        if (!Array.isArray(data.subareasRegistradas) || data.subareasRegistradas.length > 100) {
+          const error = new Error('La lista de subáreas no es válida.');
+          error.statusCode = 400;
+          throw error;
+        }
+        const departments = data.departamentos || empresa.departamentos || [];
+        const seenDepartments = new Set();
+        const subareasRegistradas = data.subareasRegistradas.map(item => {
+          if (!item || typeof item !== 'object' || Array.isArray(item) || !Array.isArray(item.subareas)) {
+            const error = new Error('Cada registro debe incluir un departamento y una lista de subáreas.');
+            error.statusCode = 400;
+            throw error;
+          }
+          const requestedArea = String(item.area || '').trim();
+          const area = departments.find(department => normalizeArea(department) === normalizeArea(requestedArea));
+          const areaKey = normalizeArea(area);
+          if (!area || seenDepartments.has(areaKey)) {
+            const error = new Error('Selecciona un departamento válido una sola vez para cada lista de subáreas.');
+            error.statusCode = 400;
+            throw error;
+          }
+          seenDepartments.add(areaKey);
+          if (item.subareas.length > 30 || item.subareas.some(subarea =>
+            typeof subarea !== 'string' || subarea.trim().length > 120
+          )) {
+            const error = new Error('Registra hasta 30 subáreas por departamento y usa nombres de hasta 120 caracteres.');
+            error.statusCode = 400;
+            throw error;
+          }
+          const uniqueSubareas = [...new Map(item.subareas
+            .map(subarea => subarea.trim())
+            .filter(Boolean)
+            .map(subarea => [normalizeArea(subarea), subarea])).values()];
+          return { area, subareas: uniqueSubareas };
+        });
+
+        const employeeSubareaManagers = await Empleado.find({ empresaId: id, dirigeSubareas: true })
+          .select('area areasACargo subareas')
+          .lean();
+        const nextSubareas = this.getSubareasPorDepartamento(
+          [...(data.directivos || empresa.directivos || []), ...employeeSubareaManagers],
+          subareasRegistradas
+        );
+        const nextSubareasByArea = new Map(Object.entries(nextSubareas)
+          .map(([area, subareas]) => [normalizeArea(area), new Set(subareas.map(normalizeArea))]));
+        const removedSubareas = (empresa.subareasRegistradas || []).flatMap(item =>
+          (item.subareas || [])
+            .filter(subarea => !nextSubareasByArea.get(normalizeArea(item.area))?.has(normalizeArea(subarea)))
+            .map(subarea => ({ area: normalizeArea(item.area), subarea: normalizeArea(subarea) }))
+        );
+        if (removedSubareas.length) {
+          const employeesWithSubareas = await Empleado.find({ empresaId: id })
+            .select('area subarea')
+            .lean();
+          const hasAssignedEmployee = employeesWithSubareas.some(employee =>
+            removedSubareas.some(removed =>
+              normalizeArea(employee.area) === removed.area
+              && normalizeArea(employee.subarea) === removed.subarea
+            )
+          );
+          if (hasAssignedEmployee) {
+            const error = new Error('Reasigna a los colaboradores antes de eliminar una subárea que tengan asignada.');
+            error.statusCode = 409;
+            throw error;
+          }
+        }
+        data.subareasRegistradas = subareasRegistradas;
+      }
+
+      const campos = ['nombre', 'tipoPersona', 'razonSocial', 'rfc', 'domicilioFiscal', 'regimenFiscal', 'representanteLegal', 'telefonoContacto', 'mision', 'vision', 'valores', 'estrategias', 'metas', 'indicadores', 'departamentos', 'directivos', 'subareasRegistradas'];
       campos.forEach(campo => {
         if (data[campo] !== undefined) empresa[campo] = data[campo];
       });

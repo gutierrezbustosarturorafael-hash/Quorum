@@ -52,12 +52,12 @@ const normalizeArea = value => String(value || '').trim().toLowerCase()
   .normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '');
 
-const hideSubareaObjectives = (objectives = [], directivos = [], empleados = []) => {
+const hideSubareaObjectives = (objectives = [], directivos = [], empleados = [], subareasRegistradas = []) => {
   const subareas = new Set(
     Object.values(EmpresaModel.getSubareasPorDepartamento([
       ...directivos,
       ...empleados.filter(empleado => empleado.dirigeSubareas)
-    ]))
+    ], subareasRegistradas))
       .flat()
       .map(normalizeArea)
   );
@@ -185,7 +185,7 @@ const validateEmployeePersonalMeeting = data => {
 };
 
 const validateEmployeePersonalObjective = (data, partial = false) => {
-  const fields = ['nombre', 'descripcion', 'prioridad', 'progreso', 'status', 'tasks'];
+  const fields = ['nombre', 'descripcion', 'prioridad', 'progreso', 'status', 'tasks', 'notaAvance'];
   if (partial && !fields.some(field => data[field] !== undefined)) {
     const error = new Error('Indica qué dato del indicador quieres actualizar.');
     error.statusCode = 400;
@@ -222,6 +222,12 @@ const validateEmployeePersonalObjective = (data, partial = false) => {
     && (!Array.isArray(data.tasks) || data.tasks.length > 30
       || data.tasks.some(task => typeof task !== 'string' || task.trim().length > 200))) {
     const error = new Error('Agrega hasta 30 tareas y mantén cada una debajo de 200 caracteres.');
+    error.statusCode = 400;
+    throw error;
+  }
+  if (data.notaAvance !== undefined
+    && (typeof data.notaAvance !== 'string' || data.notaAvance.length > 500)) {
+    const error = new Error('La nota del avance debe ser texto de hasta 500 caracteres.');
     error.statusCode = 400;
     throw error;
   }
@@ -605,7 +611,12 @@ class EmpresaController {
         success: true,
         data: {
           ...data,
-          objetivos: hideSubareaObjectives(data.objetivos || [], data.directivos || [], empleados),
+          objetivos: hideSubareaObjectives(
+            data.objetivos || [],
+            data.directivos || [],
+            empleados,
+            data.empresa.subareasRegistradas || []
+          ),
           reuniones: data.reuniones.map(reunion => protectMeetingDocuments(reunion, empresaId, req.user.sid)),
           empleados,
           organigrama,
@@ -949,7 +960,8 @@ class EmpresaController {
         req.user.empresaId,
         req.user.employeeId,
         req.params.objectiveId,
-        req.body || {}
+        req.body || {},
+        'empleado'
       );
       res.json({ success: true, data: objective });
     } catch (error) {
@@ -1038,7 +1050,8 @@ class EmpresaController {
         req.user.empresaId,
         req.params.employeeId,
         req.params.objectiveId,
-        req.body || {}
+        req.body || {},
+        'organizador'
       );
       res.json({ success: true, data: objective });
     } catch (error) {
@@ -1251,8 +1264,18 @@ class EmpresaController {
       const empresaCompleta = await EmpresaModel.getEmpresaCompleta(empresaId);
       empresaCompleta.empleados = await EmpresaModel.getEmpleadoDirectory(empresaId);
       const resultData = result.toObject();
-      resultData.objetivos = hideSubareaObjectives(resultData.objetivos || [], resultData.directivos || [], empresaCompleta.empleados);
-      empresaCompleta.objetivos = hideSubareaObjectives(empresaCompleta.objetivos || [], empresaCompleta.directivos || [], empresaCompleta.empleados);
+      resultData.objetivos = hideSubareaObjectives(
+        resultData.objetivos || [],
+        resultData.directivos || [],
+        empresaCompleta.empleados,
+        resultData.subareasRegistradas || []
+      );
+      empresaCompleta.objetivos = hideSubareaObjectives(
+        empresaCompleta.objetivos || [],
+        empresaCompleta.directivos || [],
+        empresaCompleta.empleados,
+        empresaCompleta.empresa.subareasRegistradas || []
+      );
       res.json({ success: true, data: resultData, empresaCompleta });
     } catch (error) {
       console.error('Update empresa error:', error.message);
