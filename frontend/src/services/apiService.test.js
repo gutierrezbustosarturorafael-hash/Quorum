@@ -41,6 +41,14 @@ describe('cookie session API', () => {
     expect(options.body.getAll('imagenes')).toEqual([image]);
     expect(Object.keys(options.headers).map(key => key.toLowerCase())).not.toContain('content-type');
   });
+  it('updates the date anchoring an active weekly meeting series', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    await ApiService.rescheduleWeeklyReunion('meeting-id', '2027-01-03');
+    expect(fetch.mock.calls[0][0]).toContain('/reuniones/meeting-id/repeticion/fecha');
+    expect(fetch.mock.calls[0][1].method).toBe('PUT');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ fecha: '2027-01-03' });
+  });
   it('preserves the server reference when collaborator registration fails', async () => {
     const fetch = vi.fn(async () => ({
       ok: false,

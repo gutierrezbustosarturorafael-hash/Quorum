@@ -1425,6 +1425,31 @@ class EmpresaController {
     }
   }
 
+  static async rescheduleWeeklyReunion(req, res) {
+    try {
+      const result = await EmpresaModel.rescheduleWeeklyReunion(
+        req.user.empresaId,
+        req.params.id,
+        req.body.fecha
+      );
+      const invitation = await sendMeetingInvitation(req.user.empresaId, result);
+      result.convocatoriaEnviada = invitation.success;
+      if (invitation.success) result.fechaConvocatoria = new Date();
+      res.json({
+        success: true,
+        data: result,
+        convocatoriaEnviada: invitation.success,
+        convocatoriaMensaje: invitation.message
+      });
+    } catch (error) {
+      console.error('Reschedule weekly reunion error:', error.message);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo cambiar el día de repetición de la reunión.'
+      });
+    }
+  }
+
   // ============================================================
   // REUNIONES - COMPLETAR
   // ============================================================

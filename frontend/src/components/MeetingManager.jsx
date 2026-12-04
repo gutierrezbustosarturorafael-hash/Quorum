@@ -283,8 +283,16 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
     conclusion: '',
     tipoReunion: 'general',
     indicadoresVinculados: [],
-    cronograma: []
+    cronograma: [],
+    fechaRepeticion: ''
   });
+
+  const isLatestWeeklyMeeting = meeting => meeting?.recurrenciaSemanal && meeting?.recurrenciaActiva
+    && !reuniones.some(item =>
+      item.serieReunionId === meeting.serieReunionId
+      && item.recurrenciaActiva
+      && item.fecha > meeting.fecha
+    );
 
   // Directivos desde companyData
   const directivos = (companyData?.directivos || []).map(directivo => ({
@@ -803,11 +811,50 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
         status: normalizeMeetingStatus(configData.status),
         estado: normalizeMeetingStatus(configData.status)
       };
+      delete payload.fechaRepeticion;
       await actualizarReunion(selected.id, payload);
       setModals({ ...modals, config: false });
       setSelected(null);
     } catch (error) {
       console.error('Error al guardar configuracion:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const guardarFechaRepeticion = async () => {
+    if (!selected || !configData.fechaRepeticion) return;
+    setLoading(true);
+    try {
+      const response = await ApiService.rescheduleWeeklyReunion(selected.id, configData.fechaRepeticion);
+      if (!response.success) {
+        throw new Error(response.message || 'No se pudo cambiar la fecha de repetición.');
+      }
+      const updatedMeeting = response.data;
+      setReuniones(current => current.map(meeting =>
+        meeting.id === selected.id || meeting._id === selected.id
+          ? {
+              ...meeting,
+              fecha: updatedMeeting.fecha,
+              recurrenceOccurrenceKey: updatedMeeting.recurrenceOccurrenceKey,
+              convocatoriaEnviada: Boolean(response.convocatoriaEnviada),
+              fechaConvocatoria: response.convocatoriaEnviada ? new Date().toISOString() : null
+            }
+          : meeting
+      ));
+      setSelected(current => current ? {
+        ...current,
+        fecha: updatedMeeting.fecha,
+        recurrenceOccurrenceKey: updatedMeeting.recurrenceOccurrenceKey,
+        convocatoriaEnviada: Boolean(response.convocatoriaEnviada),
+        fechaConvocatoria: response.convocatoriaEnviada ? new Date().toISOString() : null
+      } : current);
+      alert(response.convocatoriaEnviada
+        ? 'Fecha actualizada. Las siguientes reuniones semanales usarán este nuevo día y la convocatoria se envió nuevamente.'
+        : `Fecha actualizada, pero no se pudo enviar nuevamente la convocatoria. ${response.convocatoriaMensaje || 'Revisa la configuración del correo e inténtalo de nuevo.'}`);
+    } catch (error) {
+      console.error('Error al cambiar el día de repetición:', error);
+      alert(error.message || 'No se pudo cambiar el día de repetición.');
     } finally {
       setLoading(false);
     }
@@ -1303,6 +1350,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
                       resultadoExitoso: meeting.resultadoExitoso || false,
                       conclusion: meeting.conclusion || '',
                       tipoReunion: 'general',
+                      fechaRepeticion: meeting.fecha || '',
                       indicadoresVinculados: meeting.indicadoresVinculados || [],
                       cronograma: (meeting.cronograma || []).map(area => ({
                         ...area,
@@ -1739,6 +1787,36 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
         <Modal.Body>
           <p><strong>{selected?.titulo}</strong></p>
           <p className="text-muted small">Fecha: {selected?.fecha}</p>
+
+          {isLatestWeeklyMeeting(selected) && normalizeMeetingStatus(selected?.status || selected?.estado) === 'pendiente' && (
+            <Card className="mb-3 border-primary-subtle">
+              <Card.Body>
+                <Card.Title className="h6">Día de las próximas reuniones semanales</Card.Title>
+                <p className="small text-muted">
+                  Cambia la fecha de esta reunión pendiente. Las próximas repeticiones se programarán cada semana a partir del nuevo día; las anteriores no cambiarán.
+                </p>
+                <div className="d-flex flex-wrap gap-2 align-items-end">
+                  <Form.Group>
+                    <Form.Label htmlFor="weekly-reschedule-date">Nueva fecha</Form.Label>
+                    <Form.Control
+                      id="weekly-reschedule-date"
+                      type="date"
+                      min={new Date().toISOString().slice(0, 10)}
+                      value={configData.fechaRepeticion}
+                      onChange={event => setConfigData(current => ({ ...current, fechaRepeticion: event.target.value }))}
+                    />
+                  </Form.Group>
+                  <Button
+                    variant="outline-primary"
+                    onClick={guardarFechaRepeticion}
+                    disabled={loading || !configData.fechaRepeticion || configData.fechaRepeticion === selected.fecha}
+                  >
+                    {loading ? 'Guardando...' : 'Cambiar día'}
+                  </Button>
+                </div>
+              </Card.Body>
+            </Card>
+          )}
 
           <Card className="mb-3 border-primary-subtle">
             <Card.Body>

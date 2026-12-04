@@ -97,6 +97,11 @@ const updateTextValidation = [
   handleValidation
 ];
 
+const rescheduleWeeklyMeetingValidation = [
+  body('fecha').isISO8601({ strict: true, strictSeparator: true }).withMessage('La fecha no es válida'),
+  handleValidation
+];
+
 module.exports = {
   registerValidation,
   companyUpdateValidation,
@@ -105,5 +110,6 @@ module.exports = {
   accountUnificationValidation,
   reunionValidation,
   updateTextValidation,
+  rescheduleWeeklyMeetingValidation,
   handleValidation
 };

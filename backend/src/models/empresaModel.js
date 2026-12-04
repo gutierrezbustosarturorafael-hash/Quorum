@@ -2606,6 +2606,102 @@ class EmpresaModel {
     return { serieReunionId: reunion.serieReunionId, recurrenciaActiva: false };
   }
 
+  static async rescheduleWeeklyReunion(empresaId, reunionId, newDate) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(newDate || ''))) {
+      const error = new Error('La fecha no es válida.');
+      error.statusCode = 400;
+      throw error;
+    }
+    const parsedDate = new Date(`${newDate}T00:00:00.000Z`);
+    if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== newDate) {
+      const error = new Error('La fecha no es válida.');
+      error.statusCode = 400;
+      throw error;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (newDate < today) {
+      const error = new Error('La nueva fecha debe ser hoy o posterior.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const reunion = await this.findReunion(empresaId, reunionId);
+    if (!reunion.recurrenciaSemanal || !reunion.recurrenciaActiva || !reunion.serieReunionId) {
+      const error = new Error('Esta reunión no tiene una repetición semanal activa.');
+      error.statusCode = 409;
+      throw error;
+    }
+    if (normalizeMeetingStatus(reunion.status || reunion.estado) !== 'pendiente') {
+      const error = new Error('Solo se puede cambiar la fecha de una reunión pendiente.');
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const seriesMeetings = await Reunion.find({
+      empresaId,
+      serieReunionId: reunion.serieReunionId,
+      recurrenciaActiva: true
+    }).sort({ fecha: -1 }).select('_id fecha').lean();
+    const latest = seriesMeetings[0];
+    if (!latest || String(latest._id) !== String(reunion._id)) {
+      const error = new Error('Abre la próxima reunión pendiente de la serie para cambiar el día de repetición.');
+      error.statusCode = 409;
+      throw error;
+    }
+    if (seriesMeetings[1] && newDate <= seriesMeetings[1].fecha) {
+      const error = new Error('La nueva fecha debe ser posterior a la reunión anterior de esta serie.');
+      error.statusCode = 400;
+      throw error;
+    }
+    if (newDate === reunion.fecha) {
+      const error = new Error('La reunión ya está programada para esa fecha.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const now = new Date();
+    const lockedMeeting = await Reunion.findOneAndUpdate(
+      {
+        _id: reunion._id,
+        empresaId,
+        recurrenciaActiva: true,
+        $or: [
+          { recurrenceLockUntil: { $exists: false } },
+          { recurrenceLockUntil: null },
+          { recurrenceLockUntil: { $lte: now } }
+        ]
+      },
+      { $set: { recurrenceLockUntil: new Date(now.getTime() + 30 * 1000) } },
+      { new: true }
+    );
+    if (!lockedMeeting) {
+      const error = new Error('La reunión se está procesando. Inténtalo de nuevo en unos segundos.');
+      error.statusCode = 409;
+      throw error;
+    }
+
+    try {
+      lockedMeeting.fecha = newDate;
+      lockedMeeting.recurrenceOccurrenceKey = `${reunion.serieReunionId}-${newDate}`;
+      lockedMeeting.convocatoriaEnviada = false;
+      lockedMeeting.fechaConvocatoria = undefined;
+      lockedMeeting.recurrenceLockUntil = null;
+      return await lockedMeeting.save();
+    } catch (error) {
+      if (error.code === 11000) {
+        const conflict = new Error('Ya existe una reunión de esta serie en la fecha seleccionada.');
+        conflict.statusCode = 409;
+        throw conflict;
+      }
+      throw error;
+    } finally {
+      await Reunion.updateOne(
+        { _id: reunion._id },
+        { $set: { recurrenceLockUntil: null } }
+      );
+    }
+  }
+
   static async addReunionDocumento(empresaId, reunionId, documento) {
     const reunion = await this.findReunion(empresaId, reunionId);
     if (normalizeMeetingStatus(reunion.status || reunion.estado) === 'finalizada') { const e = new Error('No se puede cargar documentación a una reunión finalizada.'); e.statusCode = 409; throw e; }

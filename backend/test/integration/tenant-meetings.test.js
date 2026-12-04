@@ -65,7 +65,9 @@ test('two-company meeting lifecycle, invitations, uploads, personal resources an
   await assert.rejects(Model.createReunion(a._id, { ...draft, empleadosInvitados: [eb._id] }));
   await assert.rejects(Model.createReunion(a._id, { ...draft, directivosSeleccionados: [b.directivos[0]._id] }), { statusCode: 400 });
   t.mock.method(Model, 'getSmtpCredentials', async () => ({ email: 'dummy@example.test', password: 'dummy' }));
+  const sentInvitations = [];
   const mail = t.mock.method(email, 'sendConvocatoria', async (meeting, name, recipients) => {
+    sentInvitations.push(meeting);
     assert.ok(recipients.some(person => person.email === ea.email));
     assert.ok(recipients.every(person => person.email !== eb.email));
     return { success: true };
@@ -97,6 +99,38 @@ test('two-company meeting lifecycle, invitations, uploads, personal resources an
   const follow = await Model.createSeguimiento(a._id, id, { titulo: 'Seguimiento', fecha: '2030-02-01', hora: '12:00', documentos: [doc.toObject()] });
   await Model.updateSeguimiento(a._id, id, follow._id, { status: 'en-progreso', minuta: 'Revision de seguimiento' });
   await assert.rejects(Model.updateSeguimiento(b._id, id, follow._id, { minuta: 'foreign' }), { statusCode: 404 });
+  const recurrenceStart = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  const recurrenceStartDate = recurrenceStart.toISOString().slice(0, 10);
+  const recurringMeeting = await Model.createReunion(a._id, {
+    ...draft,
+    titulo: 'Revisión semanal',
+    fecha: recurrenceStartDate,
+    recurrenciaSemanal: true
+  });
+  recurrenceStart.setUTCDate(recurrenceStart.getUTCDate() + 2);
+  const rescheduledDate = recurrenceStart.toISOString().slice(0, 10);
+  const rescheduleResponse = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  await Controller.rescheduleWeeklyReunion({
+    user: { empresaId: a._id },
+    params: { id: String(recurringMeeting._id) },
+    body: { fecha: rescheduledDate }
+  }, rescheduleResponse);
+  const rescheduledMeeting = rescheduleResponse.body.data;
+  assert.equal(rescheduleResponse.body.convocatoriaEnviada, true);
+  assert.equal(sentInvitations[1].fecha, rescheduledDate);
+  assert.equal(rescheduledMeeting.fecha, rescheduledDate);
+  assert.equal(rescheduledMeeting.recurrenceOccurrenceKey, `${recurringMeeting.serieReunionId}-${rescheduledDate}`);
+  assert.equal(rescheduledMeeting.convocatoriaEnviada, true);
+  assert.equal((await Meeting.findById(recurringMeeting._id)).convocatoriaEnviada, true);
+  const nextWeeklyMeetings = await Model.createNextWeeklyReunions(new Date(`${rescheduledDate}T00:00:00.000Z`));
+  assert.equal(nextWeeklyMeetings.length, 1);
+  const expectedNextDate = new Date(`${rescheduledDate}T00:00:00.000Z`);
+  expectedNextDate.setUTCDate(expectedNextDate.getUTCDate() + 7);
+  assert.equal(nextWeeklyMeetings[0].fecha, expectedNextDate.toISOString().slice(0, 10));
+  await assert.rejects(
+    Model.rescheduleWeeklyReunion(a._id, recurringMeeting._id, rescheduledDate),
+    { statusCode: 409 }
+  );
   await Model.updateReunion(a._id, id, { status: 'completada', minuta: 'Minuta final', acuerdos: [{ descripcion: 'Entregar informe', responsable: 'Persona A', fechaCompromiso: '2030-01-05' }] });
   const saved = await Meeting.findById(id);
   assert.equal(saved.status, 'finalizada'); assert.equal(saved.estado, 'finalizada');

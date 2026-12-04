@@ -408,6 +408,13 @@ class ApiService {
     return this.request(`/reuniones/${id}/repeticion/detener`, { method: 'PUT' });
   }
 
+  static async rescheduleWeeklyReunion(id, fecha) {
+    return this.request(`/reuniones/${id}/repeticion/fecha`, {
+      method: 'PUT',
+      body: JSON.stringify({ fecha })
+    });
+  }
+
   static async completeReunion(id, data) {
     return this.request(`/reuniones/${id}/completar`, {
       method: 'PUT',

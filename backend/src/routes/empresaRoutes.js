@@ -21,6 +21,7 @@ const {
   accountSelectionValidation,
   accountUnificationValidation,
   reunionValidation,
+  rescheduleWeeklyMeetingValidation,
   updateTextValidation,
   handleValidation
 } = require('../middleware/validation');
@@ -101,6 +102,7 @@ router.post('/reuniones/con-imagenes', authMiddleware, resourceLimits('upload', 
     return next(error);
   }
 }));
+router.put('/reuniones/:id/repeticion/fecha', authMiddleware, rescheduleWeeklyMeetingValidation, EmpresaController.rescheduleWeeklyReunion);
 router.put('/reuniones/:id/repeticion/detener', authMiddleware, EmpresaController.stopWeeklyReunion);
 router.put('/reuniones/:id', authMiddleware, updateTextValidation, EmpresaController.updateReunion);
 router.put('/reuniones/:id/completar', authMiddleware, EmpresaController.completeReunion);
