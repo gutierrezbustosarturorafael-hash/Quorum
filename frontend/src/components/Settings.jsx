@@ -500,18 +500,44 @@ const Settings = ({
           </div>
         </div>
         <Alert variant="info">
-          <strong>Antes de empezar</strong>
-          <ol className="mt-2 mb-2">
-            <li>Elige Gmail, Outlook / Microsoft u <strong>Otro proveedor</strong> en <strong>Tipo de correo</strong>.</li>
-            <li>Escribe la dirección completa de la cuenta desde la que se enviarán las convocatorias.</li>
-            <li>Para otros proveedores, solicita a quien administra el correo el <strong>servidor SMTP de salida</strong> y las credenciales de envío. Quorum configurará el puerto automáticamente.</li>
-          </ol>
-          <ul className="mb-0">
-            <li>Para <strong>Gmail</strong>, activa primero la verificación en dos pasos y luego crea la contraseña en <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Contraseñas de aplicación de Google</a>.</li>
-            <li>Para <strong>Outlook / Microsoft</strong>, revisa las opciones de seguridad de tu <a href="https://account.microsoft.com/security" target="_blank" rel="noopener noreferrer">cuenta Microsoft</a>. Si tienes activada la verificación en dos pasos, busca <strong>Opciones de seguridad avanzadas</strong> y crea una contraseña de aplicación. Esta opción puede no estar disponible en cuentas de trabajo o escuela administradas; en ese caso, consulta con el administrador de Microsoft 365.</li>
-            <li>Sigue la indicación de tu proveedor para la contraseña: si dice usar la contraseña de la cuenta de correo, usa la contraseña normal de ese buzón; si requiere o permite contraseña de aplicación, usa esa; o utiliza la credencial SMTP que te proporcione. Si no tienes esos datos, pregunta a soporte o a quien administra el correo: <strong>“Necesito habilitar SMTP autenticado para este buzón. ¿Cuál es el servidor SMTP de salida y qué credencial debo usar?”</strong> No hay un enlace universal; consulta la documentación oficial del proveedor.</li>
-            <li>Para otros proveedores, Quorum prueba automáticamente configuraciones SMTP seguras (465 con SSL/TLS y, si no conecta, 587 o 2525 con STARTTLS). Solo permite servidores SMTP públicos. <strong>No compartas tus credenciales.</strong></li>
-          </ul>
+          <strong>Instrucciones para {
+            smtpForm.provider === 'gmail'
+              ? 'Gmail'
+              : smtpForm.provider === 'outlook'
+                ? 'Outlook / Microsoft'
+                : 'Otro proveedor'
+          }</strong>
+          <p className="mt-2 mb-0">
+            Escribe la dirección completa de la cuenta desde la que enviarás las convocatorias.
+          </p>
+          {smtpForm.provider === 'gmail' && (
+            <p className="mt-2 mb-0">
+              Activa la verificación en dos pasos y crea una contraseña de aplicación en{' '}
+              <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">
+                Contraseñas de aplicación de Google
+              </a>
+              . Ingresa esa contraseña, no la contraseña normal de Gmail.
+            </p>
+          )}
+          {smtpForm.provider === 'outlook' && (
+            <p className="mt-2 mb-0">
+              Revisa las opciones de seguridad de tu{' '}
+              <a href="https://account.microsoft.com/security" target="_blank" rel="noopener noreferrer">
+                cuenta Microsoft
+              </a>
+              . Usa la credencial que permita tu cuenta. La contraseña de aplicación puede no estar disponible en cuentas de trabajo o escuela; en ese caso, consulta al administrador de Microsoft 365.
+            </p>
+          )}
+          {smtpForm.provider === 'custom' && (
+            <>
+              <p className="mt-2 mb-2">
+                Ingresa el servidor SMTP de salida que te proporcione el proveedor. Quorum detectará automáticamente la conexión segura; no necesitas indicar el puerto.
+              </p>
+              <p className="mb-0">
+                Sigue sus instrucciones de contraseña: usa la contraseña normal del buzón si así lo indican; si requieren una contraseña de aplicación o credencial SMTP, usa esa. Si no tienes los datos, solicita a soporte o al administrador: <strong>“¿Cuál es el servidor SMTP de salida y qué credencial debo usar para este buzón?”</strong> No hay un enlace universal; consulta la documentación oficial del proveedor.
+              </p>
+            </>
+          )}
         </Alert>
         {companyData?.smtpConvocatorias?.configured && (
           <Alert variant="success">
@@ -578,13 +604,23 @@ const Settings = ({
             </Row>
           )}
           <Form.Group className="mb-3">
-            <Form.Label>{smtpForm.provider === 'custom' ? 'Contraseña o credencial del correo' : 'Contraseña especial de aplicación'}</Form.Label>
+            <Form.Label>
+              {smtpForm.provider === 'gmail'
+                ? 'Contraseña de aplicación'
+                : smtpForm.provider === 'outlook'
+                  ? 'Contraseña o credencial de Outlook / Microsoft'
+                  : 'Contraseña o credencial del correo'}
+            </Form.Label>
             <Form.Control
               type="password"
               autoComplete="new-password"
               value={smtpForm.password}
               onChange={event => setSmtpForm(current => ({ ...current, password: event.target.value }))}
-              placeholder={companyData?.smtpConvocatorias?.configured ? 'Escribe una nueva para cambiarla' : smtpForm.provider === 'custom' ? 'Credencial indicada por tu proveedor de correo' : 'No uses la contraseña normal del correo'}
+              placeholder={companyData?.smtpConvocatorias?.configured
+                ? 'Escribe una nueva para cambiarla'
+                : smtpForm.provider === 'gmail'
+                  ? 'Contraseña de aplicación de Google'
+                  : 'Credencial indicada por tu proveedor'}
               minLength={8}
               required
               disabled={savingSmtp}
@@ -592,7 +628,9 @@ const Settings = ({
             <Form.Text className="text-muted">
               {smtpForm.provider === 'custom'
                 ? 'Se comprobará al guardar. Usa la contraseña normal del buzón si así lo indica tu proveedor; de lo contrario, usa su contraseña de aplicación o credencial SMTP.'
-                : 'Se comprobará al guardar. En Gmail normalmente debes activar la verificación en dos pasos y crear una contraseña especial de aplicación.'}
+                : smtpForm.provider === 'gmail'
+                  ? 'Se comprobará al guardar. No introduzcas tu contraseña normal de Gmail.'
+                  : 'Se comprobará al guardar. La credencial permitida depende del tipo de cuenta y de la configuración de Microsoft.'}
             </Form.Text>
           </Form.Group>
           <div className="d-flex flex-wrap gap-2">
