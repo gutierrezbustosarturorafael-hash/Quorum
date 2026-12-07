@@ -429,6 +429,10 @@ class ApiService {
     });
   }
 
+  static async resendMeetingInvitation(id) {
+    return this.request(`/reuniones/${id}/reenviar`, { method: 'POST' });
+  }
+
   static async deleteReunion(id) {
     return this.request(`/reuniones/${id}`, {
       method: 'DELETE'

@@ -2589,12 +2589,42 @@ class EmpresaModel {
   static async updateReunion(empresaId, reunionId, data) {
     try {
       const reunion = await this.findReunion(empresaId, reunionId);
+      const editableFields = ['titulo', 'fecha', 'hora', 'lugar', 'duracion', 'objetivo', 'coordinador', 'agenda'];
+      const invitationDetailsChanged = editableFields.some(field =>
+        data[field] !== undefined
+        && JSON.stringify(data[field]) !== JSON.stringify(reunion[field])
+      );
+      if (data.fecha !== undefined && data.fecha !== reunion.fecha) {
+        if (reunion.recurrenciaSemanal && reunion.recurrenciaActiva) {
+          await this.rescheduleWeeklyReunion(empresaId, reunionId, data.fecha);
+          reunion.fecha = data.fecha;
+          reunion.recurrenceOccurrenceKey = `${reunion.serieReunionId}-${data.fecha}`;
+        } else {
+          const parsedDate = new Date(`${data.fecha}T00:00:00.000Z`);
+          if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== data.fecha) {
+            const error = new Error('La fecha no es válida.');
+            error.statusCode = 400;
+            throw error;
+          }
+          reunion.fecha = data.fecha;
+          if (reunion.recurrenciaSemanal && reunion.serieReunionId) {
+            reunion.recurrenceOccurrenceKey = `${reunion.serieReunionId}-${data.fecha}`;
+          }
+        }
+      }
       if (data.status !== undefined || data.estado !== undefined) {
         const requestedStatus = normalizeMeetingStatus(data.estado ?? data.status);
         if (!['pendiente', 'en_curso', 'finalizada'].includes(requestedStatus)) {
           const error = new Error('El estado de la reunión no es válido. Usa pendiente, en curso o finalizada.'); error.statusCode = 400; throw error;
         }
 
+      }
+      editableFields.forEach(campo => {
+        if (data[campo] !== undefined && campo !== 'fecha') reunion[campo] = data[campo];
+      });
+      if (invitationDetailsChanged) {
+        reunion.convocatoriaEnviada = false;
+        reunion.fechaConvocatoria = undefined;
       }
       const campos = ['status', 'estado', 'conclusion', 'minuta', 'acuerdos', 'resultadoExitoso', 'tipoReunion', 'convocatoriaEnviada', 'fechaConvocatoria', 'cronograma', 'indicadoresVinculados', 'objetivosDefinidos'];
       campos.forEach(campo => {

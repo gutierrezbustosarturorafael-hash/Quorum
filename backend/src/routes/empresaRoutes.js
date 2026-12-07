@@ -21,6 +21,7 @@ const {
   accountSelectionValidation,
   accountUnificationValidation,
   reunionValidation,
+  updateReunionValidation,
   rescheduleWeeklyMeetingValidation,
   updateTextValidation,
   handleValidation
@@ -104,7 +105,7 @@ router.post('/reuniones/con-imagenes', authMiddleware, resourceLimits('upload', 
 }));
 router.put('/reuniones/:id/repeticion/fecha', authMiddleware, rescheduleWeeklyMeetingValidation, EmpresaController.rescheduleWeeklyReunion);
 router.put('/reuniones/:id/repeticion/detener', authMiddleware, EmpresaController.stopWeeklyReunion);
-router.put('/reuniones/:id', authMiddleware, updateTextValidation, EmpresaController.updateReunion);
+router.put('/reuniones/:id', authMiddleware, updateReunionValidation, EmpresaController.updateReunion);
 router.put('/reuniones/:id/completar', authMiddleware, EmpresaController.completeReunion);
 router.put('/reuniones/:id/minuta', authMiddleware, updateTextValidation, EmpresaController.updateMinuta);
 router.post('/reuniones/:id/documentos', authMiddleware, resourceLimits('upload', 20), uploadBudget, presentationUpload.array('archivo', 20), withUploadedFileCleanup(EmpresaController.uploadReunionDocumento));

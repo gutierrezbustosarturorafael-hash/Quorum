@@ -131,6 +131,16 @@ test('two-company meeting lifecycle, invitations, uploads, personal resources an
     Model.rescheduleWeeklyReunion(a._id, recurringMeeting._id, rescheduledDate),
     { statusCode: 409 }
   );
+  const editResponse = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  await Controller.updateReunion({
+    user: { empresaId: a._id },
+    params: { id: String(id) },
+    body: { titulo: 'Revisión mensual actualizada', fecha: '2030-01-02' }
+  }, editResponse);
+  assert.equal(editResponse.body.convocatoriaEnviada, true);
+  assert.equal(editResponse.body.data.titulo, 'Revisión mensual actualizada');
+  assert.equal(editResponse.body.data.fecha, '2030-01-02');
+  assert.equal(sentInvitations.length, 3);
   await Model.updateReunion(a._id, id, { status: 'completada', minuta: 'Minuta final', acuerdos: [{ descripcion: 'Entregar informe', responsable: 'Persona A', fechaCompromiso: '2030-01-05' }] });
   const saved = await Meeting.findById(id);
   assert.equal(saved.status, 'finalizada'); assert.equal(saved.estado, 'finalizada');

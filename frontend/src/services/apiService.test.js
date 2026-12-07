@@ -49,6 +49,14 @@ describe('cookie session API', () => {
     expect(fetch.mock.calls[0][1].method).toBe('PUT');
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ fecha: '2027-01-03' });
   });
+  it('resends a meeting invitation through the authenticated API', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    await ApiService.resendMeetingInvitation('meeting-id');
+    expect(fetch.mock.calls[0][0]).toContain('/reuniones/meeting-id/reenviar');
+    expect(fetch.mock.calls[0][1].method).toBe('POST');
+    expect(fetch.mock.calls[0][1].credentials).toBe('include');
+  });
   it('preserves the server reference when collaborator registration fails', async () => {
     const fetch = vi.fn(async () => ({
       ok: false,

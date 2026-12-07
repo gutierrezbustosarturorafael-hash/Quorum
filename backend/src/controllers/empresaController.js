@@ -1484,8 +1484,25 @@ class EmpresaController {
     try {
       const empresaId = req.user.empresaId;
       const { id } = req.params;
+      const currentMeeting = await EmpresaModel.findReunion(empresaId, id);
+      const invitationFields = ['titulo', 'fecha', 'hora', 'lugar', 'duracion', 'objetivo', 'coordinador', 'agenda'];
+      const invitationDetailsChanged = invitationFields.some(field =>
+        req.body[field] !== undefined
+        && JSON.stringify(req.body[field]) !== JSON.stringify(currentMeeting[field])
+      );
       const result = await EmpresaModel.updateReunion(empresaId, id, req.body);
-      res.json({ success: true, data: result });
+      if (!invitationDetailsChanged) {
+        return res.json({ success: true, data: result });
+      }
+      const invitation = await sendMeetingInvitation(empresaId, result);
+      result.convocatoriaEnviada = invitation.success;
+      if (invitation.success) result.fechaConvocatoria = new Date();
+      res.json({
+        success: true,
+        data: result,
+        convocatoriaEnviada: invitation.success,
+        convocatoriaMensaje: invitation.message
+      });
     } catch (error) {
       console.error('Update reunion error:', error.message);
       res.status(error.statusCode || 500).json({

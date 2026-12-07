@@ -97,6 +97,28 @@ const updateTextValidation = [
   handleValidation
 ];
 
+const updateReunionValidation = [
+  body('titulo').optional().isString().trim().isLength({ min: 2, max: 200 }).withMessage('El título no es válido'),
+  body('fecha').optional().isISO8601({ strict: true, strictSeparator: true }).withMessage('La fecha no es válida'),
+  body('hora').optional().matches(/^([01]\d|2[0-3]):[0-5]\d$/).withMessage('La hora no es válida'),
+  text('lugar', 'El lugar', 200),
+  text('duracion', 'La duración', 80),
+  text('objetivo', 'El objetivo', 5000),
+  text('coordinador', 'El coordinador', 160),
+  text('minuta', 'La minuta', 30000),
+  text('conclusion', 'La conclusión', 5000),
+  body('agenda').optional().isArray({ max: 50 }).withMessage('La agenda no es válida'),
+  body('acuerdos').optional().isArray({ max: 100 }).withMessage('Los acuerdos no son válidos'),
+  body('status').optional().isString().isLength({ max: 40 }).withMessage('El estado no es válido'),
+  body('estado').optional().isString().isLength({ max: 40 }).withMessage('El estado no es válido'),
+  body('resultadoExitoso').optional().isBoolean().withMessage('El resultado no es válido'),
+  body('tipoReunion').optional().isString().isLength({ max: 80 }).withMessage('El tipo de reunión no es válido'),
+  body('cronograma').optional().isArray({ max: 50 }).withMessage('El cronograma no es válido'),
+  body('indicadoresVinculados').optional().isArray({ max: 100 }).withMessage('Los indicadores vinculados no son válidos'),
+  body('objetivosDefinidos').optional().isArray({ max: 100 }).withMessage('Los objetivos definidos no son válidos'),
+  handleValidation
+];
+
 const rescheduleWeeklyMeetingValidation = [
   body('fecha').isISO8601({ strict: true, strictSeparator: true }).withMessage('La fecha no es válida'),
   handleValidation
@@ -110,6 +132,7 @@ module.exports = {
   accountUnificationValidation,
   reunionValidation,
   updateTextValidation,
+  updateReunionValidation,
   rescheduleWeeklyMeetingValidation,
   handleValidation
 };

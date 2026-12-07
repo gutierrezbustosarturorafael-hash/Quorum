@@ -139,12 +139,24 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
   // Estados de modales
   const [modals, setModals] = useState({
     new: false,
+    edit: false,
     config: false,
     minute: false,
     followUp: false,
     presentation: false
   });
   const [selected, setSelected] = useState(null);
+  const [editData, setEditData] = useState({
+    titulo: '',
+    fecha: '',
+    hora: '',
+    lugar: '',
+    duracion: '',
+    objetivo: '',
+    coordinador: '',
+    agenda: ''
+  });
+  const [resendingMeetingId, setResendingMeetingId] = useState('');
   const [minuteContent, setMinuteContent] = useState('');
   const [minuteSections, setMinuteSections] = useState({});
   const [loading, setLoading] = useState(false);
@@ -783,14 +795,21 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
   const actualizarReunion = async (id, data) => {
     try {
       const sanitizedData = {
-        ...data,
-        status: data.status !== undefined ? normalizeMeetingStatus(data.status) : undefined,
-        estado: data.estado !== undefined ? normalizeMeetingStatus(data.estado) : undefined
+        ...data
       };
+      if (data.status !== undefined) sanitizedData.status = normalizeMeetingStatus(data.status);
+      if (data.estado !== undefined) sanitizedData.estado = normalizeMeetingStatus(data.estado);
       const response = await ApiService.updateReunion(id, sanitizedData);
       if (response.success) {
         setReuniones(current => current.map(m =>
-          m.id === id ? { ...m, ...sanitizedData, updatedAt: new Date().toISOString().split('T')[0] } : m
+          String(m.id || m._id) === String(id)
+            ? {
+                ...m,
+                ...sanitizedData,
+                ...(response.data || {}),
+                updatedAt: new Date().toISOString().split('T')[0]
+              }
+            : m
         ));
         return response;
       }
@@ -857,6 +876,68 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
       alert(error.message || 'No se pudo cambiar el día de repetición.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const abrirEditorReunion = meeting => {
+    setSelected(meeting);
+    setEditData({
+      titulo: meeting.titulo || '',
+      fecha: meeting.fecha || '',
+      hora: meeting.hora || '',
+      lugar: meeting.lugar || '',
+      duracion: meeting.duracion || '',
+      objetivo: meeting.objetivo || '',
+      coordinador: meeting.coordinador || '',
+      agenda: (meeting.agenda || []).join('\n')
+    });
+    setModals(current => ({ ...current, edit: true }));
+  };
+
+  const guardarEdicionReunion = async event => {
+    event.preventDefault();
+    if (!selected) return;
+    setLoading(true);
+    try {
+      const response = await actualizarReunion(selected.id || selected._id, {
+        ...editData,
+        agenda: editData.agenda.split('\n').map(item => item.trim()).filter(Boolean)
+      });
+      setModals(current => ({ ...current, edit: false }));
+      setSelected(null);
+      if (response.convocatoriaEnviada) {
+        alert('Información actualizada y convocatoria enviada nuevamente.');
+      } else if (response.convocatoriaEnviada === false) {
+        alert(`Información actualizada, pero no se pudo enviar la convocatoria. ${response.convocatoriaMensaje || 'Revisa la configuración del correo.'}`);
+      } else {
+        alert('Información de la reunión actualizada.');
+      }
+    } catch (error) {
+      console.error('Error al editar reunión:', error);
+      alert(error.message || 'No se pudo actualizar la reunión.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const reenviarConvocatoria = async meeting => {
+    const meetingId = String(meeting.id || meeting._id);
+    const action = meeting.convocatoriaEnviada ? '¿Reenviar' : '¿Enviar';
+    if (!window.confirm(`${action} la convocatoria de "${meeting.titulo}" a las personas invitadas?`)) return;
+    setResendingMeetingId(meetingId);
+    try {
+      const response = await ApiService.resendMeetingInvitation(meetingId);
+      setReuniones(current => current.map(item =>
+        String(item.id || item._id) === meetingId
+          ? { ...item, convocatoriaEnviada: true, fechaConvocatoria: new Date().toISOString() }
+          : item
+      ));
+      alert(response.message || 'Convocatoria enviada correctamente.');
+    } catch (error) {
+      console.error('Error al reenviar convocatoria:', error);
+      alert(error.message || 'No se pudo enviar la convocatoria.');
+    } finally {
+      setResendingMeetingId('');
     }
   };
 
@@ -1343,6 +1424,26 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
                       Presentar documentos
                     </Button>
                   )}
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    onClick={() => abrirEditorReunion(meeting)}
+                    disabled={loading}
+                  >
+                    Editar
+                  </Button>
+                  <Button
+                    variant="outline-info"
+                    size="sm"
+                    onClick={() => reenviarConvocatoria(meeting)}
+                    disabled={loading || resendingMeetingId === String(meeting.id || meeting._id)}
+                  >
+                    {resendingMeetingId === String(meeting.id || meeting._id)
+                      ? 'Enviando...'
+                      : meeting.convocatoriaEnviada
+                        ? 'Reenviar convocatoria'
+                        : 'Enviar convocatoria'}
+                  </Button>
                   <Button variant="outline-primary" size="sm" onClick={() => {
                     setSelected(meeting);
                     setConfigData({
@@ -1363,11 +1464,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
                   }}>
                     Configurar
                   </Button>
-                  <Button variant="outline-secondary" size="sm" onClick={() => {
-                    if (normalizeMeetingStatus(meeting.status) !== 'finalizada') {
-                      alert('Solo se puede dar seguimiento a reuniones finalizadas.');
-                      return;
-                    }
+                  {normalizedStatus === 'finalizada' && <Button variant="outline-secondary" size="sm" onClick={() => {
                     setSelected(meeting);
                     setFollowUpData({
                       titulo: `Seguimiento - ${meeting.titulo}`,
@@ -1382,9 +1479,9 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
                       tipoReunion: 'general'
                     });
                     setModals({ ...modals, followUp: true });
-                  }} disabled={normalizeMeetingStatus(meeting.status) !== 'finalizada'}>
+                  }}>
                     Seguimiento
-                  </Button>
+                  </Button>}
                   {meeting.recurrenciaActiva && (
                     <Button
                       variant="outline-danger"
@@ -1777,6 +1874,132 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
         <Modal.Body>
           {renderFormularioReunion(newMeeting, setNewMeeting, false)}
         </Modal.Body>
+      </Modal>
+
+      {/* ===== MODAL EDITAR REUNION ===== */}
+      <Modal
+        show={modals.edit}
+        onHide={() => {
+          setModals(current => ({ ...current, edit: false }));
+          setSelected(null);
+        }}
+        size="lg"
+      >
+        <Modal.Header closeButton>
+          <Modal.Title>Editar reunión</Modal.Title>
+        </Modal.Header>
+        <Form onSubmit={guardarEdicionReunion}>
+          <Modal.Body>
+            <Form.Group className="mb-3">
+              <Form.Label htmlFor="edit-meeting-title">Título</Form.Label>
+              <Form.Control
+                id="edit-meeting-title"
+                required
+                minLength={2}
+                maxLength={200}
+                value={editData.titulo}
+                onChange={event => setEditData(current => ({ ...current, titulo: event.target.value }))}
+              />
+            </Form.Group>
+            <Row>
+              <Col md={6}>
+                <Form.Group className="mb-3">
+                  <Form.Label htmlFor="edit-meeting-date">Fecha</Form.Label>
+                  <Form.Control
+                    id="edit-meeting-date"
+                    type="date"
+                    required
+                    value={editData.fecha}
+                    onChange={event => setEditData(current => ({ ...current, fecha: event.target.value }))}
+                  />
+                </Form.Group>
+              </Col>
+              <Col md={6}>
+                <Form.Group className="mb-3">
+                  <Form.Label htmlFor="edit-meeting-time">Hora</Form.Label>
+                  <Form.Control
+                    id="edit-meeting-time"
+                    type="time"
+                    required
+                    value={editData.hora}
+                    onChange={event => setEditData(current => ({ ...current, hora: event.target.value }))}
+                  />
+                </Form.Group>
+              </Col>
+            </Row>
+            <Row>
+              <Col md={6}>
+                <Form.Group className="mb-3">
+                  <Form.Label htmlFor="edit-meeting-location">Lugar o enlace</Form.Label>
+                  <Form.Control
+                    id="edit-meeting-location"
+                    maxLength={200}
+                    value={editData.lugar}
+                    onChange={event => setEditData(current => ({ ...current, lugar: event.target.value }))}
+                  />
+                </Form.Group>
+              </Col>
+              <Col md={6}>
+                <Form.Group className="mb-3">
+                  <Form.Label htmlFor="edit-meeting-duration">Duración</Form.Label>
+                  <Form.Control
+                    id="edit-meeting-duration"
+                    maxLength={80}
+                    value={editData.duracion}
+                    onChange={event => setEditData(current => ({ ...current, duracion: event.target.value }))}
+                  />
+                </Form.Group>
+              </Col>
+            </Row>
+            <Form.Group className="mb-3">
+              <Form.Label htmlFor="edit-meeting-objective">Objetivo</Form.Label>
+              <Form.Control
+                id="edit-meeting-objective"
+                as="textarea"
+                rows={3}
+                maxLength={5000}
+                value={editData.objetivo}
+                onChange={event => setEditData(current => ({ ...current, objetivo: event.target.value }))}
+              />
+            </Form.Group>
+            <Form.Group className="mb-3">
+              <Form.Label htmlFor="edit-meeting-coordinator">Coordinador</Form.Label>
+              <Form.Control
+                id="edit-meeting-coordinator"
+                maxLength={160}
+                value={editData.coordinador}
+                onChange={event => setEditData(current => ({ ...current, coordinador: event.target.value }))}
+              />
+            </Form.Group>
+            <Form.Group>
+              <Form.Label htmlFor="edit-meeting-agenda">Agenda (un punto por línea)</Form.Label>
+              <Form.Control
+                id="edit-meeting-agenda"
+                as="textarea"
+                rows={5}
+                value={editData.agenda}
+                onChange={event => setEditData(current => ({ ...current, agenda: event.target.value }))}
+              />
+            </Form.Group>
+            <Alert variant="info" className="small mt-3 mb-0">
+              Al cambiar los datos principales se enviará una convocatoria actualizada a las personas invitadas.
+            </Alert>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setModals(current => ({ ...current, edit: false }));
+                setSelected(null);
+              }}
+            >
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={loading}>
+              {loading ? 'Guardando...' : 'Guardar cambios'}
+            </Button>
+          </Modal.Footer>
+        </Form>
       </Modal>
 
       {/* ===== MODAL CONFIGURACION ===== */}
