@@ -71,12 +71,34 @@ class EmailService {
   }
 
   async verifySmtpCredentials(smtpConfig) {
-    const transporter = this.createTransporter(smtpConfig);
-    try {
-      await transporter.verify();
-    } finally {
-      transporter.close();
+    const connectionOptions = smtpConfig.provider === 'custom'
+      ? [
+        { port: 465, secure: true },
+        { port: 587, secure: false },
+        { port: 2525, secure: false }
+      ]
+      : [{}];
+    let lastError;
+
+    for (let index = 0; index < connectionOptions.length; index += 1) {
+      let transporter;
+      try {
+        const options = { ...smtpConfig, ...connectionOptions[index] };
+        transporter = this.createTransporter(options);
+        await transporter.verify();
+        return smtpConfig.provider === 'custom' ? connectionOptions[index] : {};
+      } catch (error) {
+        lastError = error;
+        const canTryNextPort = smtpConfig.provider === 'custom'
+          && index < connectionOptions.length - 1
+          && ['ECONNECTION', 'ESOCKET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND', 'ETLS'].includes(error.code)
+          && ![530, 534, 535].includes(Number(error.responseCode));
+        if (!canTryNextPort) throw error;
+      } finally {
+        transporter?.close();
+      }
     }
+    throw lastError;
   }
 
   getVerificationError(error) {

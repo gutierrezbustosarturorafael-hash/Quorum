@@ -509,8 +509,8 @@ const Settings = ({
           <ul className="mb-0">
             <li>Para <strong>Gmail</strong>, activa primero la verificación en dos pasos y luego crea la contraseña en <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Contraseñas de aplicación de Google</a>.</li>
             <li>Para <strong>Outlook / Microsoft</strong>, revisa las opciones de seguridad de tu <a href="https://account.microsoft.com/security" target="_blank" rel="noopener noreferrer">cuenta Microsoft</a>. Si tienes activada la verificación en dos pasos, busca <strong>Opciones de seguridad avanzadas</strong> y crea una contraseña de aplicación. Esta opción puede no estar disponible en cuentas de trabajo o escuela administradas; en ese caso, consulta con el administrador de Microsoft 365.</li>
-            <li>Si tu proveedor admite contraseñas de aplicación, crea una desde la configuración de seguridad de esa cuenta. Si no, pide a soporte o a quien administra el correo: <strong>“Necesito habilitar SMTP autenticado para este buzón. ¿Cuál es el servidor SMTP de salida y qué credencial debo usar: contraseña de aplicación o credencial SMTP?”</strong> No hay un enlace universal; usa la documentación oficial del proveedor de ese dominio.</li>
-            <li>Para otros proveedores, Quorum usa automáticamente el puerto 587 con STARTTLS y solo permite servidores SMTP públicos. <strong>No compartas tus credenciales.</strong></li>
+            <li>Sigue la indicación de tu proveedor para la contraseña: si dice usar la contraseña de la cuenta de correo, usa la contraseña normal de ese buzón; si requiere o permite contraseña de aplicación, usa esa; o utiliza la credencial SMTP que te proporcione. Si no tienes esos datos, pregunta a soporte o a quien administra el correo: <strong>“Necesito habilitar SMTP autenticado para este buzón. ¿Cuál es el servidor SMTP de salida y qué credencial debo usar?”</strong> No hay un enlace universal; consulta la documentación oficial del proveedor.</li>
+            <li>Para otros proveedores, Quorum prueba automáticamente configuraciones SMTP seguras (465 con SSL/TLS y, si no conecta, 587 o 2525 con STARTTLS). Solo permite servidores SMTP públicos. <strong>No compartas tus credenciales.</strong></li>
           </ul>
         </Alert>
         {companyData?.smtpConvocatorias?.configured && (
@@ -571,14 +571,14 @@ const Settings = ({
                     disabled={savingSmtp}
                   />
                   <Form.Text className="text-muted">
-                    El puerto 587 y STARTTLS se configuran automáticamente.
+                    Quorum detectará automáticamente la conexión segura disponible; no necesitas indicar el puerto.
                   </Form.Text>
                 </Form.Group>
               </Col>
             </Row>
           )}
           <Form.Group className="mb-3">
-            <Form.Label>{smtpForm.provider === 'custom' ? 'Contraseña o credencial SMTP' : 'Contraseña especial de aplicación'}</Form.Label>
+            <Form.Label>{smtpForm.provider === 'custom' ? 'Contraseña o credencial del correo' : 'Contraseña especial de aplicación'}</Form.Label>
             <Form.Control
               type="password"
               autoComplete="new-password"
@@ -591,7 +591,7 @@ const Settings = ({
             />
             <Form.Text className="text-muted">
               {smtpForm.provider === 'custom'
-                ? 'Se comprobará al guardar. Puede ser una contraseña SMTP, una contraseña de aplicación o una credencial específica de tu proveedor.'
+                ? 'Se comprobará al guardar. Usa la contraseña normal del buzón si así lo indica tu proveedor; de lo contrario, usa su contraseña de aplicación o credencial SMTP.'
                 : 'Se comprobará al guardar. En Gmail normalmente debes activar la verificación en dos pasos y crear una contraseña especial de aplicación.'}
             </Form.Text>
           </Form.Group>

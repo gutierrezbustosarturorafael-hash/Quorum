@@ -663,13 +663,14 @@ class EmpresaController {
         });
       }
       const smtpConfig = provider === 'custom'
-        ? { provider, email, password, host, port: 587, secure: false }
+        ? { provider, email, password, host }
         : { provider, email, password };
 
       validateEncryptionKey();
-      await emailService.verifySmtpCredentials(smtpConfig);
+      const connection = await emailService.verifySmtpCredentials(smtpConfig);
       const smtpConvocatorias = await EmpresaModel.saveSmtpCredentials(req.user.empresaId, {
-        ...smtpConfig
+        ...smtpConfig,
+        ...connection
       });
       res.json({
         success: true,
