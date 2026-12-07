@@ -89,7 +89,12 @@ const Settings = ({
   const [inviteCodeMessage, setInviteCodeMessage] = useState('');
   const [generatingInviteCode, setGeneratingInviteCode] = useState(false);
   const inviteCodeAttemptedFor = useRef('');
-  const [smtpForm, setSmtpForm] = useState({ provider: 'gmail', email: '', password: '' });
+  const [smtpForm, setSmtpForm] = useState({
+    provider: 'gmail',
+    email: '',
+    password: '',
+    host: ''
+  });
   const [smtpError, setSmtpError] = useState('');
   const [smtpMessage, setSmtpMessage] = useState('');
   const [savingSmtp, setSavingSmtp] = useState(false);
@@ -99,6 +104,7 @@ const Settings = ({
       ...current,
       provider: companyData?.smtpConvocatorias?.provider || current.provider || 'gmail',
       email: companyData?.smtpConvocatorias?.email || current.email || '',
+      host: companyData?.smtpConvocatorias?.host || current.host || '',
       password: ''
     }));
   }, [companyData?.smtpConvocatorias?.email, companyData?.smtpConvocatorias?.provider]);
@@ -222,7 +228,12 @@ const Settings = ({
         ...current,
         smtpConvocatorias: { configured: false }
       }));
-      setSmtpForm(current => ({ ...current, email: '', password: '' }));
+      setSmtpForm(current => ({
+        ...current,
+        email: '',
+        password: '',
+        host: ''
+      }));
       setSmtpMessage('Se eliminó el correo guardado.');
     } catch (error) {
       setSmtpError(error.message || 'No se pudo eliminar el correo guardado.');
@@ -491,19 +502,26 @@ const Settings = ({
         <Alert variant="info">
           <strong>Antes de empezar</strong>
           <ol className="mt-2 mb-2">
-            <li>Elige Gmail u Outlook / Microsoft en el campo <strong>Proveedor</strong>.</li>
+            <li>Elige Gmail, Outlook / Microsoft u <strong>Otro proveedor</strong> en <strong>Tipo de correo</strong>.</li>
             <li>Escribe la dirección completa de la cuenta desde la que se enviarán las convocatorias.</li>
-            <li>Crea una contraseña especial de aplicación en la configuración de esa cuenta y pégala en el campo correspondiente. <strong>No uses la contraseña normal del correo.</strong></li>
+            <li>Para otros proveedores, solicita a quien administra el correo el <strong>servidor SMTP de salida</strong> y las credenciales de envío. Quorum configurará el puerto automáticamente.</li>
           </ol>
           <ul className="mb-0">
             <li>Para <strong>Gmail</strong>, activa primero la verificación en dos pasos y luego crea la contraseña en <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">Contraseñas de aplicación de Google</a>.</li>
             <li>Para <strong>Outlook / Microsoft</strong>, revisa las opciones de seguridad de tu <a href="https://account.microsoft.com/security" target="_blank" rel="noopener noreferrer">cuenta Microsoft</a>. Si tienes activada la verificación en dos pasos, busca <strong>Opciones de seguridad avanzadas</strong> y crea una contraseña de aplicación. Esta opción puede no estar disponible en cuentas de trabajo o escuela administradas; en ese caso, consulta con el administrador de Microsoft 365.</li>
-            <li>Al guardar, Quorum comprobará la conexión. Si no se puede guardar, verifica el proveedor, el correo y la contraseña de aplicación o pide ayuda al responsable de Quorum. <strong>No compartas tu contraseña con nadie.</strong></li>
+            <li>Si tu proveedor admite contraseñas de aplicación, crea una desde la configuración de seguridad de esa cuenta. Si no, pide a soporte o a quien administra el correo: <strong>“Necesito habilitar SMTP autenticado para este buzón. ¿Cuál es el servidor SMTP de salida y qué credencial debo usar: contraseña de aplicación o credencial SMTP?”</strong> No hay un enlace universal; usa la documentación oficial del proveedor de ese dominio.</li>
+            <li>Para otros proveedores, Quorum usa automáticamente el puerto 587 con STARTTLS y solo permite servidores SMTP públicos. <strong>No compartas tus credenciales.</strong></li>
           </ul>
         </Alert>
         {companyData?.smtpConvocatorias?.configured && (
           <Alert variant="success">
-            Correo verificado: <strong>{companyData.smtpConvocatorias.email}</strong> ({companyData.smtpConvocatorias.provider === 'gmail' ? 'Gmail' : 'Outlook'}).
+            Correo verificado: <strong>{companyData.smtpConvocatorias.email}</strong> ({
+              companyData.smtpConvocatorias.provider === 'gmail'
+                ? 'Gmail'
+                : companyData.smtpConvocatorias.provider === 'outlook'
+                  ? 'Outlook'
+                  : `Otro proveedor · ${companyData.smtpConvocatorias.host}`
+            }).
           </Alert>
         )}
         {smtpError && <Alert variant="danger">{smtpError}</Alert>}
@@ -512,7 +530,7 @@ const Settings = ({
           <Row>
             <Col md={4}>
               <Form.Group className="mb-3">
-                <Form.Label>Proveedor</Form.Label>
+                <Form.Label>Tipo de correo</Form.Label>
                 <Form.Select
                   value={smtpForm.provider}
                   onChange={event => setSmtpForm(current => ({ ...current, provider: event.target.value }))}
@@ -520,6 +538,7 @@ const Settings = ({
                 >
                   <option value="gmail">Gmail</option>
                   <option value="outlook">Outlook / Microsoft</option>
+                  <option value="custom">Otro proveedor</option>
                 </Form.Select>
               </Form.Group>
             </Col>
@@ -538,20 +557,42 @@ const Settings = ({
               </Form.Group>
             </Col>
           </Row>
+          {smtpForm.provider === 'custom' && (
+            <Row>
+              <Col md={6}>
+                <Form.Group className="mb-3">
+                  <Form.Label>Servidor de correo saliente (SMTP)</Form.Label>
+                  <Form.Control
+                    type="text"
+                    value={smtpForm.host}
+                    onChange={event => setSmtpForm(current => ({ ...current, host: event.target.value }))}
+                    placeholder="smtp.tudominio.com"
+                    required
+                    disabled={savingSmtp}
+                  />
+                  <Form.Text className="text-muted">
+                    El puerto 587 y STARTTLS se configuran automáticamente.
+                  </Form.Text>
+                </Form.Group>
+              </Col>
+            </Row>
+          )}
           <Form.Group className="mb-3">
-            <Form.Label>Contraseña especial de aplicación</Form.Label>
+            <Form.Label>{smtpForm.provider === 'custom' ? 'Contraseña o credencial SMTP' : 'Contraseña especial de aplicación'}</Form.Label>
             <Form.Control
               type="password"
               autoComplete="new-password"
               value={smtpForm.password}
               onChange={event => setSmtpForm(current => ({ ...current, password: event.target.value }))}
-              placeholder={companyData?.smtpConvocatorias?.configured ? 'Escribe una nueva para cambiarla' : 'No uses la contraseña normal del correo'}
+              placeholder={companyData?.smtpConvocatorias?.configured ? 'Escribe una nueva para cambiarla' : smtpForm.provider === 'custom' ? 'Credencial indicada por tu proveedor de correo' : 'No uses la contraseña normal del correo'}
               minLength={8}
               required
               disabled={savingSmtp}
             />
             <Form.Text className="text-muted">
-              Se comprobará al guardar. En Gmail normalmente debes activar la verificación en dos pasos y crear una contraseña especial de aplicación.
+              {smtpForm.provider === 'custom'
+                ? 'Se comprobará al guardar. Puede ser una contraseña SMTP, una contraseña de aplicación o una credencial específica de tu proveedor.'
+                : 'Se comprobará al guardar. En Gmail normalmente debes activar la verificación en dos pasos y crear una contraseña especial de aplicación.'}
             </Form.Text>
           </Form.Group>
           <div className="d-flex flex-wrap gap-2">

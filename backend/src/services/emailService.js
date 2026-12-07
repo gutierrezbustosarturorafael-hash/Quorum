@@ -1,4 +1,6 @@
 const nodemailer = require('nodemailer');
+const net = require('net');
+const { domainToASCII } = require('url');
 
 const escapeHtml = value => String(value ?? '')
   .replace(/&/g, '&amp;')
@@ -13,24 +15,59 @@ class EmailService {
       gmail: { host: 'smtp.gmail.com', port: 465, secure: true },
       outlook: { host: 'smtp-mail.outlook.com', port: 587, secure: false }
     };
-    const provider = providers[smtpConfig?.provider];
+    const provider = smtpConfig?.provider === 'custom'
+      ? {
+        host: this.validateCustomSmtpHost(smtpConfig.host),
+        port: Number(smtpConfig.port),
+        secure: smtpConfig.secure
+      }
+      : providers[smtpConfig?.provider];
     if (!provider || !smtpConfig.email || !smtpConfig.password) {
-      const error = new Error('Configura y verifica un correo de Gmail u Outlook para esta empresa.');
+      const error = new Error('Configura el proveedor SMTP, el correo y la contraseña de acceso.');
+      error.statusCode = 400;
+      throw error;
+    }
+    if (smtpConfig.provider === 'custom'
+      && (![465, 587, 2525].includes(provider.port)
+        || typeof provider.secure !== 'boolean'
+        || (provider.port === 465) !== provider.secure)) {
+      const error = new Error('Usa puerto 465 con SSL/TLS directo o puerto 587/2525 con STARTTLS.');
       error.statusCode = 400;
       throw error;
     }
     return nodemailer.createTransport({
       ...provider,
       requireTLS: !provider.secure,
+      allowInternalNetworkInterfaces: false,
       auth: {
         user: smtpConfig.email,
-        pass: smtpConfig.password.replace(/\s+/g, '')
+        pass: smtpConfig.provider === 'custom'
+          ? smtpConfig.password
+          : smtpConfig.password.replace(/\s+/g, '')
       },
       tls: { rejectUnauthorized: true },
       connectionTimeout: 10000,
       greetingTimeout: 10000,
       socketTimeout: 20000
     });
+  }
+
+  validateCustomSmtpHost(host) {
+    const normalizedHost = domainToASCII(String(host || '').trim().toLowerCase().replace(/\.$/, ''));
+    const labels = normalizedHost.split('.');
+    const isValidHostname = normalizedHost.length <= 253
+      && labels.length >= 2
+      && labels.every(label => label.length > 0
+        && label.length <= 63
+        && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+    const reservedSuffixes = ['localhost', 'local', 'internal', 'lan', 'home', 'test', 'invalid', 'example'];
+    if (!normalizedHost || net.isIP(normalizedHost) || !isValidHostname
+      || reservedSuffixes.some(suffix => normalizedHost === suffix || normalizedHost.endsWith(`.${suffix}`))) {
+      const error = new Error('Ingresa el nombre público del servidor SMTP proporcionado por tu servicio de correo.');
+      error.statusCode = 400;
+      throw error;
+    }
+    return normalizedHost;
   }
 
   async verifySmtpCredentials(smtpConfig) {
@@ -46,7 +83,7 @@ class EmailService {
     const code = String(error?.code || '').toUpperCase();
     const responseCode = Number(error?.responseCode);
     if (code === 'EAUTH' || [530, 534, 535].includes(responseCode)) {
-      return 'Gmail u Outlook no aceptó el acceso. Comprueba que la dirección esté escrita correctamente y usa la contraseña especial de aplicación, no la contraseña normal. En Gmail debes activar la verificación en dos pasos para crearla.';
+      return 'El servidor de correo rechazó el acceso. Comprueba el usuario y la contraseña SMTP; algunos proveedores requieren una contraseña de aplicación o habilitar SMTP autenticado.';
     }
     if (code === 'ENOTFOUND') {
       return 'No se pudo localizar el servicio de correo. Comprueba la conexión a Internet e inténtalo de nuevo.';
@@ -55,9 +92,9 @@ class EmailService {
       return 'No se pudo conectar con Gmail u Outlook. Comprueba la conexión a Internet e inténtalo de nuevo más tarde.';
     }
     if (responseCode >= 500) {
-      return 'El servicio de correo rechazó la solicitud. Revisa la dirección y la contraseña especial de aplicación e inténtalo de nuevo.';
+      return 'El servidor de correo rechazó la solicitud. Revisa la dirección y las credenciales SMTP.';
     }
-    return 'No se pudo verificar el correo. Comprueba el servicio, la dirección y la contraseña especial de aplicación.';
+    return 'No se pudo verificar el correo. Comprueba el servidor SMTP, el puerto, el cifrado y las credenciales.';
   }
 
   async sendEmail(to, subject, html, text, smtpConfig, senderName, attachments = []) {

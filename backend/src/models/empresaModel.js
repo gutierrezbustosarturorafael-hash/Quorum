@@ -177,8 +177,11 @@ const empresaSchema = new mongoose.Schema({
   vision: { type: String, required: true },
   correoConvocatorias: { type: String, default: '' },
   smtpConvocatorias: {
-    provider: { type: String, enum: ['gmail', 'outlook'] },
+    provider: { type: String, enum: ['gmail', 'outlook', 'custom'] },
     email: { type: String, lowercase: true, trim: true },
+    host: { type: String, trim: true },
+    port: { type: Number },
+    secure: { type: Boolean },
     encryptedPassword: { type: String, select: false },
     encryptionIv: { type: String, select: false },
     encryptionTag: { type: String, select: false },
@@ -970,7 +973,10 @@ class EmpresaModel {
         ? {
           configured: true,
           provider: empresa.smtpConvocatorias.provider,
-          email: empresa.smtpConvocatorias.email
+          email: empresa.smtpConvocatorias.email,
+          host: empresa.smtpConvocatorias.host,
+          port: empresa.smtpConvocatorias.port,
+          secure: empresa.smtpConvocatorias.secure
         }
         : { configured: false };
       return {
@@ -2180,7 +2186,7 @@ class EmpresaModel {
     throw error;
   }
 
-  static async saveSmtpCredentials(empresaId, { provider, email, password }) {
+  static async saveSmtpCredentials(empresaId, { provider, email, password, host, port, secure }) {
     const encryptedCredentials = encryptPassword(password);
     const empresa = await Empresa.findByIdAndUpdate(
       empresaId,
@@ -2189,6 +2195,7 @@ class EmpresaModel {
           smtpConvocatorias: {
             provider,
             email: String(email).trim().toLowerCase(),
+            ...(provider === 'custom' ? { host, port, secure } : {}),
             ...encryptedCredentials,
             configuredAt: new Date()
           },
@@ -2196,7 +2203,7 @@ class EmpresaModel {
         }
       },
       { new: true, runValidators: true }
-    ).select('smtpConvocatorias.provider smtpConvocatorias.email smtpConvocatorias.configuredAt');
+    ).select('smtpConvocatorias.provider smtpConvocatorias.email smtpConvocatorias.host smtpConvocatorias.port smtpConvocatorias.secure smtpConvocatorias.configuredAt');
 
     if (!empresa) {
       const error = new Error('No se encontró la empresa.');
@@ -2208,6 +2215,9 @@ class EmpresaModel {
       configured: true,
       provider: empresa.smtpConvocatorias.provider,
       email: empresa.smtpConvocatorias.email,
+      host: empresa.smtpConvocatorias.host,
+      port: empresa.smtpConvocatorias.port,
+      secure: empresa.smtpConvocatorias.secure,
       configuredAt: empresa.smtpConvocatorias.configuredAt
     };
   }
@@ -2220,6 +2230,11 @@ class EmpresaModel {
     return {
       provider: settings.provider,
       email: settings.email,
+      ...(settings.provider === 'custom' ? {
+        host: settings.host,
+        port: settings.port,
+        secure: settings.secure
+      } : {}),
       password: decryptPassword(settings)
     };
   }

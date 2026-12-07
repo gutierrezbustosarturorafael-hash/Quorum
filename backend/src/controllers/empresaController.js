@@ -652,21 +652,24 @@ class EmpresaController {
       const provider = String(req.body?.provider || '').trim().toLowerCase();
       const email = String(req.body?.email || '').trim().toLowerCase();
       const password = String(req.body?.password || '');
-      if (!['gmail', 'outlook'].includes(provider)
+      const host = String(req.body?.host || '').trim().toLowerCase();
+      const passwordLength = provider === 'custom' ? password.length : password.replace(/\s+/g, '').length;
+      if (!['gmail', 'outlook', 'custom'].includes(provider)
         || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-        || password.replace(/\s+/g, '').length < 8) {
+        || passwordLength < 8) {
         return res.status(400).json({
           success: false,
-          message: 'Selecciona Gmail u Outlook e ingresa el correo y su contraseña especial de aplicación.'
+          message: 'Selecciona un proveedor e ingresa el correo y sus credenciales SMTP.'
         });
       }
+      const smtpConfig = provider === 'custom'
+        ? { provider, email, password, host, port: 587, secure: false }
+        : { provider, email, password };
 
       validateEncryptionKey();
-      await emailService.verifySmtpCredentials({ provider, email, password });
+      await emailService.verifySmtpCredentials(smtpConfig);
       const smtpConvocatorias = await EmpresaModel.saveSmtpCredentials(req.user.empresaId, {
-        provider,
-        email,
-        password
+        ...smtpConfig
       });
       res.json({
         success: true,
@@ -683,6 +686,8 @@ class EmpresaController {
         success: false,
         message: status === 503
           ? 'Por el momento no se pudo guardar el correo. Inténtalo más tarde o pide ayuda al responsable de Quorum.'
+          : status === 400
+            ? error.message
           : emailService.getVerificationError(error)
       });
     }
