@@ -22,14 +22,14 @@
     "express": "^5.3.0",
     "express-validator": "^7.3.2",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^9.13.1",
+    "mongoose": "^9.13.3",
     "multer": "^2.5.0",
-    "nodemailer": "^10.6.1"
+    "nodemailer": "^10.6.5"
   },
   "devDependencies": {
     "nodemon": "^3.0.1"
   },
   "overrides": {
-    "minimatch": "11.0.1"
+    "minimatch": "11.0.12"
   }
 }
