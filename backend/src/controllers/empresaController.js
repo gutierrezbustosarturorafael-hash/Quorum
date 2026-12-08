@@ -52,21 +52,6 @@ const normalizeArea = value => String(value || '').trim().toLowerCase()
   .normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '');
 
-const hideSubareaObjectives = (objectives = [], directivos = [], empleados = [], subareasRegistradas = []) => {
-  const subareas = new Set(
-    Object.values(EmpresaModel.getSubareasPorDepartamento([
-      ...directivos,
-      ...empleados.filter(empleado => empleado.dirigeSubareas)
-    ], subareasRegistradas))
-      .flat()
-      .map(normalizeArea)
-  );
-  return objectives.filter(objective =>
-    objective.tipoArea === 'general'
-      || !(objective.areasInvolucradas || []).some(area => subareas.has(normalizeArea(area)))
-  );
-};
-
 const sendMeetingInvitation = async (empresaId, reunion) => {
   try {
     const companyData = await EmpresaModel.getEmpresaCompleta(empresaId);
@@ -611,12 +596,6 @@ class EmpresaController {
         success: true,
         data: {
           ...data,
-          objetivos: hideSubareaObjectives(
-            data.objetivos || [],
-            data.directivos || [],
-            empleados,
-            data.empresa.subareasRegistradas || []
-          ),
           reuniones: data.reuniones.map(reunion => protectMeetingDocuments(reunion, empresaId, req.user.sid)),
           empleados,
           organigrama,
@@ -1122,6 +1101,84 @@ class EmpresaController {
     }
   }
 
+  static async addEmployeeManagedSubarea(req, res) {
+    try {
+      const result = await EmpresaModel.addEmployeeManagedSubarea(
+        req.user.empresaId,
+        req.user.employeeId,
+        req.body?.area,
+        req.body?.subarea
+      );
+      res.status(201).json({ success: true, data: result });
+    } catch (error) {
+      console.error('Add employee managed subarea error:', error.message);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo crear la subárea.'
+      });
+    }
+  }
+
+  static async createEmployeeAreaObjective(req, res) {
+    try {
+      const objective = await EmpresaModel.createEmployeeAreaObjective(
+        req.user.empresaId,
+        await EmpresaModel.getEmpleadoProfile(req.user.empresaId, req.user.employeeId),
+        req.body || {}
+      );
+      res.status(201).json({ success: true, data: objective });
+    } catch (error) {
+      console.error('Create employee area objective error:', error.message);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo crear el indicador del área.'
+      });
+    }
+  }
+
+  static async updateEmployeeAreaObjective(req, res) {
+    try {
+      if (!mongoose.isValidObjectId(req.params.objectiveId)) {
+        return res.status(400).json({ success: false, message: 'El identificador del indicador no es válido.' });
+      }
+      const profile = await EmpresaModel.getEmpleadoProfile(req.user.empresaId, req.user.employeeId);
+      const objective = await EmpresaModel.updateEmployeeAreaObjective(
+        req.user.empresaId,
+        profile,
+        req.params.objectiveId,
+        req.body || {}
+      );
+      res.json({ success: true, data: objective });
+    } catch (error) {
+      console.error('Update employee area objective error:', error.message);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo actualizar el indicador del área.'
+      });
+    }
+  }
+
+  static async deleteEmployeeAreaObjective(req, res) {
+    try {
+      if (!mongoose.isValidObjectId(req.params.objectiveId)) {
+        return res.status(400).json({ success: false, message: 'El identificador del indicador no es válido.' });
+      }
+      const profile = await EmpresaModel.getEmpleadoProfile(req.user.empresaId, req.user.employeeId);
+      await EmpresaModel.deleteEmployeeAreaObjective(
+        req.user.empresaId,
+        profile,
+        req.params.objectiveId
+      );
+      res.json({ success: true, message: 'El indicador del área se eliminó.' });
+    } catch (error) {
+      console.error('Delete employee area objective error:', error.message);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo eliminar el indicador del área.'
+      });
+    }
+  }
+
   static async updateEmployeeProfile(req, res) {
     try {
       if (!mongoose.isValidObjectId(req.params.employeeId)) {
@@ -1270,18 +1327,6 @@ class EmpresaController {
       const empresaCompleta = await EmpresaModel.getEmpresaCompleta(empresaId);
       empresaCompleta.empleados = await EmpresaModel.getEmpleadoDirectory(empresaId);
       const resultData = result.toObject();
-      resultData.objetivos = hideSubareaObjectives(
-        resultData.objetivos || [],
-        resultData.directivos || [],
-        empresaCompleta.empleados,
-        resultData.subareasRegistradas || []
-      );
-      empresaCompleta.objetivos = hideSubareaObjectives(
-        empresaCompleta.objetivos || [],
-        empresaCompleta.directivos || [],
-        empresaCompleta.empleados,
-        empresaCompleta.empresa.subareasRegistradas || []
-      );
       res.json({ success: true, data: resultData, empresaCompleta });
     } catch (error) {
       console.error('Update empresa error:', error.message);

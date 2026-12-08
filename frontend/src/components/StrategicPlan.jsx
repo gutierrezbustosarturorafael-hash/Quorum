@@ -187,24 +187,10 @@ const StrategicPlan = ({ objetivos, setObjetivos, companyData, reuniones }) => {
 
   const recentMeetingObjectives = getRecentMeetingObjectives(reuniones);
 
-  const subareaNames = new Set(
-    [
-      ...(companyData?.directivos || []),
-      ...(companyData?.empleados || []).filter(employee => employee.dirigeSubareas)
-    ]
-      .flatMap(directivo => directivo.subareas || [])
-      .map(area => String(area).normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase())
-  );
-  const companyVisibleObjectives = objetivos.filter(objective =>
-    objective.tipoArea === 'general' || !(objective.areasInvolucradas || []).some(area =>
-      subareaNames.has(String(area).normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase())
-    )
-  );
-
   const departments = companyData?.departamentos || [];
   const scopedObjectives = (scopeArea === 'empresa'
-    ? companyVisibleObjectives
-    : companyVisibleObjectives.filter(objective => objective.tipoArea !== 'general'
+    ? objetivos
+    : objetivos.filter(objective => objective.tipoArea !== 'general'
       && (objective.areasInvolucradas || []).some(area => normalizeArea(area) === normalizeArea(scopeArea))))
     .sort((a, b) => {
       const order = { alta: 0, media: 1, baja: 2 };

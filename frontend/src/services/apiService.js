@@ -221,6 +221,33 @@ class ApiService {
     }
   }
 
+  static async addEmployeeManagedSubarea(area, subarea) {
+    return this.request('/employee/managed-subareas', {
+      method: 'POST',
+      body: JSON.stringify({ area, subarea })
+    });
+  }
+
+  static async createEmployeeAreaObjective(objective) {
+    return this.request('/employee/area-objectives', {
+      method: 'POST',
+      body: JSON.stringify(objective)
+    });
+  }
+
+  static async updateEmployeeAreaObjective(objectiveId, objective) {
+    return this.request(`/employee/area-objectives/${objectiveId}`, {
+      method: 'PUT',
+      body: JSON.stringify(objective)
+    });
+  }
+
+  static async deleteEmployeeAreaObjective(objectiveId) {
+    return this.request(`/employee/area-objectives/${objectiveId}`, {
+      method: 'DELETE'
+    });
+  }
+
   static async uploadEmployeeMeetingSpreadsheet(meetingId, file) {
     const formData = new FormData();
     formData.append('archivo', file);

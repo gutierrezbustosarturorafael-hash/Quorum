@@ -258,6 +258,17 @@ const EmployeePortal = ({ companyId }) => {
   const [teamEmployeeMessage, setTeamEmployeeMessage] = useState('');
   const [savingTeamEmployee, setSavingTeamEmployee] = useState(false);
   const [teamAreaFilter, setTeamAreaFilter] = useState('');
+  const [managedSubareaDraft, setManagedSubareaDraft] = useState({ area: '', subarea: '' });
+  const [managedSubareaError, setManagedSubareaError] = useState('');
+  const [managedSubareaMessage, setManagedSubareaMessage] = useState('');
+  const [savingManagedSubarea, setSavingManagedSubarea] = useState(false);
+  const [areaObjectiveDraft, setAreaObjectiveDraft] = useState({
+    id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: '', areasInvolucradas: []
+  });
+  const [areaObjectiveError, setAreaObjectiveError] = useState('');
+  const [areaObjectiveMessage, setAreaObjectiveMessage] = useState('');
+  const [savingAreaObjective, setSavingAreaObjective] = useState(false);
+  const [showAreaObjectiveForm, setShowAreaObjectiveForm] = useState(false);
   const [lookingUpCompany, setLookingUpCompany] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [portal, setPortal] = useState(null);
@@ -606,6 +617,99 @@ const EmployeePortal = ({ companyId }) => {
     }
   };
 
+  const addManagedSubarea = async event => {
+    event.preventDefault();
+    setManagedSubareaError('');
+    setManagedSubareaMessage('');
+    setSavingManagedSubarea(true);
+    try {
+      await ApiService.addEmployeeManagedSubarea(
+        managedSubareaDraft.area,
+        managedSubareaDraft.subarea
+      );
+      setManagedSubareaDraft(current => ({ ...current, subarea: '' }));
+      await loadPortal();
+      setManagedSubareaMessage('La subárea quedó registrada para tu área.');
+    } catch (requestError) {
+      setManagedSubareaError(requestError.message || 'No se pudo crear la subárea.');
+    } finally {
+      setSavingManagedSubarea(false);
+    }
+  };
+
+  const openAreaObjectiveForm = objective => {
+    setAreaObjectiveError('');
+    setAreaObjectiveMessage('');
+    setShowAreaObjectiveForm(true);
+    setAreaObjectiveDraft(objective
+      ? {
+        id: objective._id || objective.id,
+        nombre: objective.nombre || '',
+        descripcion: objective.descripcion || '',
+        prioridad: objective.prioridad || 'media',
+        progreso: Number(objective.progreso) || 0,
+        tasks: (objective.tasks || []).join('\n'),
+        areasInvolucradas: [...(objective.areasInvolucradas || [])]
+      }
+      : {
+        id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: '', areasInvolucradas: []
+      });
+  };
+
+  const saveAreaObjective = async event => {
+    event.preventDefault();
+    setAreaObjectiveError('');
+    setAreaObjectiveMessage('');
+    setSavingAreaObjective(true);
+    const progreso = Number(areaObjectiveDraft.progreso) || 0;
+    const objective = {
+      nombre: areaObjectiveDraft.nombre.trim(),
+      descripcion: areaObjectiveDraft.descripcion.trim(),
+      prioridad: areaObjectiveDraft.prioridad,
+      progreso,
+      status: progreso >= 100 ? 'completado' : progreso > 0 ? 'en-progreso' : 'pendiente',
+      tasks: areaObjectiveDraft.tasks.split('\n').map(task => task.trim()).filter(Boolean),
+      tipoArea: 'especifico',
+      areasInvolucradas: areaObjectiveDraft.areasInvolucradas
+    };
+    try {
+      if (areaObjectiveDraft.id) {
+        await ApiService.updateEmployeeAreaObjective(areaObjectiveDraft.id, objective);
+      } else {
+        await ApiService.createEmployeeAreaObjective(objective);
+      }
+      await loadPortal();
+      setAreaObjectiveDraft({
+        id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: '', areasInvolucradas: []
+      });
+      setShowAreaObjectiveForm(false);
+      setAreaObjectiveMessage(areaObjectiveDraft.id
+        ? 'El indicador compartido se actualizó.'
+        : 'El indicador compartido se creó.');
+    } catch (requestError) {
+      setAreaObjectiveError(requestError.message || 'No se pudo guardar el indicador del área.');
+    } finally {
+      setSavingAreaObjective(false);
+    }
+  };
+
+  const deleteAreaObjective = async objective => {
+    const objectiveId = String(objective._id || objective.id);
+    if (!window.confirm(`¿Eliminar el indicador "${objective.nombre}" de tus áreas?`)) return;
+    setAreaObjectiveError('');
+    setAreaObjectiveMessage('');
+    setSavingAreaObjective(true);
+    try {
+      await ApiService.deleteEmployeeAreaObjective(objectiveId);
+      await loadPortal();
+      setAreaObjectiveMessage('El indicador compartido se eliminó.');
+    } catch (requestError) {
+      setAreaObjectiveError(requestError.message || 'No se pudo eliminar el indicador del área.');
+    } finally {
+      setSavingAreaObjective(false);
+    }
+  };
+
   const leavePortal = async () => {
     try {
       await ApiService.logout('employee');
@@ -635,16 +739,20 @@ const EmployeePortal = ({ companyId }) => {
     ...personalRecords.map(meeting => ({ ...meeting, employeeAgendaType: 'record' })),
     ...personalMeetings.map(meeting => ({ ...meeting, employeeAgendaType: 'meeting' }))
   ]);
-  const managedTeamAreas = [...new Set([
-    portal?.profile?.area,
-    ...(portal?.profile?.areasACargo || [])
-  ].filter(Boolean))];
+  const managedTeamAreas = [...new Set(portal?.profile?.esJefeEmpresa
+    ? portal?.empresa?.departamentos || []
+    : [portal?.profile?.area, ...(portal?.profile?.areasACargo || [])]
+      .filter(Boolean))];
+  const managedAreaObjectiveTargets = [...new Map(
+    managedTeamAreas.flatMap(area => [area, ...subareasForArea(area)])
+      .map(area => [normalize(area), area])
+  ).values()];
   const teamMembers = portal?.indicadoresEquipo || [];
   const filteredTeamMembers = teamAreaFilter
     ? teamMembers.filter(employee => String(employee.area || '').toLowerCase() === teamAreaFilter.toLowerCase())
     : teamMembers;
   const canManageTeam = portal?.profile?.rol === 'directivo'
-    && (portal.profile.esJefeEmpresa || portal.profile.esJefeDepartamento || portal.profile.dirigeSubareas);
+    && portal.profile.asignacionConfirmada !== false;
 
   const toggleCompanyMeeting = meetingId => {
     setExpandedCompanyMeetingIds(current => {
@@ -1284,7 +1392,9 @@ const EmployeePortal = ({ companyId }) => {
                 <div className="employee-profile-tags">
                   <span><BriefcaseBusiness size={14} />{portal.profile.area || 'Dirección de empresa'}</span>
                   {portal.profile.subarea && <span>{portal.profile.subarea}</span>}
-                  <span><UserRound size={14} />{portal.profile.rol === 'directivo' ? 'Directivo' : 'Colaborador'}</span>
+                  <span><UserRound size={14} />{portal.profile.rol === 'directivo'
+                    ? (portal.profile.esJefeDepartamento ? 'Jefe de área' : 'Directivo')
+                    : 'Colaborador'}</span>
                 </div>
               </div>
               <div className="employee-profile-email">{portal.profile.email}</div>
@@ -1561,21 +1671,32 @@ const EmployeePortal = ({ companyId }) => {
                       ))}
                     </Form.Group>
                   ) : accessMode === 'login' && loginCompanies.length > 0 ? (
-                    <Form.Group className="mb-3">
-                      <Form.Label>Perfil y empresa</Form.Label>
-                      <Form.Select
-                        value={selectedLoginCompanyId}
-                        onChange={event => setSelectedLoginCompanyId(event.target.value)}
-                        required
-                      >
-                        <option value="">Selecciona un acceso</option>
+                    <fieldset className="mb-3">
+                      <legend className="form-label">Perfil y empresa</legend>
+                      <div className="d-grid gap-2">
                         {loginCompanies.map(option => (
-                          <option key={`${option.role}:${option.id}`} value={`${option.role}:${option.id}`}>
-                            {option.companyName} · {option.role === 'company' ? 'Organizador' : 'Colaborador'}
-                          </option>
+                          <Form.Check
+                            key={`${option.role}:${option.id}`}
+                            type="radio"
+                            name="employee-login-option"
+                            id={`employee-login-option-${option.role}-${option.id}`}
+                            className="border rounded-2 p-3"
+                            value={`${option.role}:${option.id}`}
+                            checked={selectedLoginCompanyId === `${option.role}:${option.id}`}
+                            onChange={event => setSelectedLoginCompanyId(event.target.value)}
+                            required
+                            label={(
+                              <>
+                                <strong>{option.companyName}</strong>
+                                <span className="d-block small text-muted">
+                                  {option.role === 'company' ? 'Organizador' : 'Colaborador'}
+                                </span>
+                              </>
+                            )}
+                          />
                         ))}
-                      </Form.Select>
-                    </Form.Group>
+                      </div>
+                    </fieldset>
                   ) : (
                     <Form.Group className="mb-3">
                       <Form.Label>Contraseña</Form.Label>
@@ -1667,6 +1788,36 @@ const EmployeePortal = ({ companyId }) => {
                     </Button>
                   </div>
                 </Form>
+                <Form onSubmit={addManagedSubarea} className="row g-3 align-items-end mb-4">
+                  <Form.Group className="col-md-5">
+                    <Form.Label>Área para la nueva subárea</Form.Label>
+                    <Form.Select
+                      value={managedSubareaDraft.area}
+                      onChange={event => setManagedSubareaDraft(current => ({ ...current, area: event.target.value }))}
+                      required
+                    >
+                      <option value="">Selecciona un área asignada</option>
+                      {managedTeamAreas.map(area => <option key={area} value={area}>{area}</option>)}
+                    </Form.Select>
+                  </Form.Group>
+                  <Form.Group className="col-md-5">
+                    <Form.Label>Nombre de subárea</Form.Label>
+                    <Form.Control
+                      value={managedSubareaDraft.subarea}
+                      onChange={event => setManagedSubareaDraft(current => ({ ...current, subarea: event.target.value }))}
+                      minLength={2}
+                      maxLength={120}
+                      required
+                    />
+                  </Form.Group>
+                  <div className="col-md-2">
+                    <Button type="submit" className="w-100" disabled={savingManagedSubarea}>
+                      {savingManagedSubarea ? <Spinner size="sm" /> : 'Crear subárea'}
+                    </Button>
+                  </div>
+                </Form>
+                {managedSubareaError && <Alert variant="danger">{managedSubareaError}</Alert>}
+                {managedSubareaMessage && <Alert variant="success">{managedSubareaMessage}</Alert>}
                 {teamMembers.length > 0 && (
                   <Form.Group className="mb-3" style={{ maxWidth: 320 }}>
                     <Form.Label>Filtrar indicadores por área</Form.Label>
@@ -1717,18 +1868,114 @@ const EmployeePortal = ({ companyId }) => {
                 )}
               </Card.Body>
             </Card>
-            {portal.profile?.rol === 'directivo' && portal.indicadoresArea?.length > 0 && (
+            {canManageTeam && (
               <Card className="employee-objectives-card mb-4">
                 <Card.Body>
                   <div className="employee-section-heading mb-3">
                     <div className="employee-section-icon"><BriefcaseBusiness size={19} /></div>
-                    <div>
+                    <div className="flex-grow-1">
                       <span className="employee-profile-caption">SEGUIMIENTO</span>
-                      <h2>{portal.profile.esJefeEmpresa ? 'Indicadores y objetivos de la empresa' : 'Indicadores y objetivos de tus áreas'}</h2>
+                      <h2>Indicadores compartidos de tus áreas</h2>
                     </div>
+                    <Button type="button" onClick={() => openAreaObjectiveForm(null)}>
+                      <Plus size={16} /> Crear indicador
+                    </Button>
                   </div>
+                  {areaObjectiveError && <Alert variant="danger">{areaObjectiveError}</Alert>}
+                  {areaObjectiveMessage && <Alert variant="success">{areaObjectiveMessage}</Alert>}
+                  {showAreaObjectiveForm ? (
+                    <Form onSubmit={saveAreaObjective} className="border rounded p-3 mb-3">
+                      <div className="row g-3">
+                        <Form.Group className="col-md-6">
+                          <Form.Label>Nombre del indicador</Form.Label>
+                          <Form.Control
+                            value={areaObjectiveDraft.nombre}
+                            onChange={event => setAreaObjectiveDraft(current => ({ ...current, nombre: event.target.value }))}
+                            minLength={2}
+                            maxLength={160}
+                            required
+                          />
+                        </Form.Group>
+                        <Form.Group className="col-md-6">
+                          <Form.Label>Prioridad</Form.Label>
+                          <Form.Select
+                            value={areaObjectiveDraft.prioridad}
+                            onChange={event => setAreaObjectiveDraft(current => ({ ...current, prioridad: event.target.value }))}
+                          >
+                            <option value="alta">Alta</option>
+                            <option value="media">Media</option>
+                            <option value="baja">Baja</option>
+                          </Form.Select>
+                        </Form.Group>
+                        <Form.Group className="col-12">
+                          <Form.Label>Área o subárea</Form.Label>
+                          <Form.Select
+                            multiple
+                            value={areaObjectiveDraft.areasInvolucradas}
+                            onChange={event => setAreaObjectiveDraft(current => ({
+                              ...current,
+                              areasInvolucradas: Array.from(event.target.selectedOptions, option => option.value)
+                            }))}
+                            required
+                          >
+                            {managedAreaObjectiveTargets.map(target => (
+                              <option key={target} value={target}>{target}</option>
+                            ))}
+                          </Form.Select>
+                          <Form.Text>El indicador solo será visible en las áreas seleccionadas.</Form.Text>
+                        </Form.Group>
+                        <Form.Group className="col-12">
+                          <Form.Label>Descripción</Form.Label>
+                          <Form.Control
+                            as="textarea"
+                            rows={2}
+                            maxLength={1000}
+                            value={areaObjectiveDraft.descripcion}
+                            onChange={event => setAreaObjectiveDraft(current => ({ ...current, descripcion: event.target.value }))}
+                          />
+                        </Form.Group>
+                        <Form.Group className="col-md-6">
+                          <Form.Label>Avance: {areaObjectiveDraft.progreso}%</Form.Label>
+                          <Form.Range
+                            min="0"
+                            max="100"
+                            step="5"
+                            value={areaObjectiveDraft.progreso}
+                            onChange={event => setAreaObjectiveDraft(current => ({ ...current, progreso: Number(event.target.value) }))}
+                          />
+                        </Form.Group>
+                        <Form.Group className="col-md-6">
+                          <Form.Label>Pasos a seguir (uno por línea)</Form.Label>
+                          <Form.Control
+                            as="textarea"
+                            rows={2}
+                            value={areaObjectiveDraft.tasks}
+                            onChange={event => setAreaObjectiveDraft(current => ({ ...current, tasks: event.target.value }))}
+                          />
+                        </Form.Group>
+                      </div>
+                      <div className="d-flex justify-content-end gap-2 mt-3">
+                        <Button
+                          type="button"
+                          variant="outline-secondary"
+                          onClick={() => {
+                            setShowAreaObjectiveForm(false);
+                            setAreaObjectiveDraft({
+                              id: '', nombre: '', descripcion: '', prioridad: 'media', progreso: 0, tasks: '', areasInvolucradas: []
+                            });
+                          }}
+                          disabled={savingAreaObjective}
+                        >
+                          Cancelar
+                        </Button>
+                        <Button type="submit" disabled={savingAreaObjective || !areaObjectiveDraft.areasInvolucradas.length}>
+                          {savingAreaObjective ? 'Guardando...' : areaObjectiveDraft.id ? 'Guardar cambios' : 'Guardar indicador'}
+                        </Button>
+                      </div>
+                    </Form>
+                  ) : null}
                   <div className="row g-3">
-                    {portal.indicadoresArea.map(objective => (
+                    {(portal.indicadoresArea || []).map(objective => (
                       <div className="col-lg-6" key={objective._id || objective.id}>
                         <div className="border rounded p-3 h-100">
                           <div className="d-flex justify-content-between gap-2">
@@ -1742,10 +1989,29 @@ const EmployeePortal = ({ companyId }) => {
                             <div className="progress-bar" style={{ width: `${Math.min(100, Math.max(0, Number(objective.progreso) || 0))}%` }} />
                           </div>
                           {objective.descripcion && <p className="small text-muted mb-0 mt-2">{objective.descripcion}</p>}
+                          {objective.canAdministrar && (
+                            <div className="d-flex gap-2 mt-3">
+                              <Button type="button" size="sm" variant="outline-primary" onClick={() => openAreaObjectiveForm(objective)}>
+                                Editar
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline-danger"
+                                onClick={() => deleteAreaObjective(objective)}
+                                disabled={savingAreaObjective}
+                              >
+                                Eliminar
+                              </Button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     ))}
                   </div>
+                  {!portal.indicadoresArea?.length && (
+                    <p className="small text-muted mb-0">Todavía no hay indicadores compartidos en tus áreas.</p>
+                  )}
                 </Card.Body>
               </Card>
             )}
@@ -1771,6 +2037,33 @@ const EmployeePortal = ({ companyId }) => {
                 </Button>
               </div>
               {personalObjectiveError && <Alert variant="danger">{personalObjectiveError}</Alert>}
+              {portal.indicadoresArea?.length > 0 && (
+                <div className="employee-objectives-card border rounded p-3 mb-4">
+                  <h3 className="h5">Indicadores compartidos de {portal.profile.area || 'tu área'}</h3>
+                  <div className="row g-3">
+                    {portal.indicadoresArea.map(objective => {
+                      const progress = Math.min(100, Math.max(0, Number(objective.progreso) || 0));
+                      return (
+                        <div className="col-lg-6" key={objective._id || objective.id}>
+                          <div className="border rounded p-3 h-100">
+                            <div className="d-flex justify-content-between gap-2">
+                              <strong>{objective.nombre}</strong>
+                              <span className="fw-semibold">{progress}%</span>
+                            </div>
+                            <div className="small text-muted mt-1">
+                              {(objective.areasInvolucradas || []).join(', ')}
+                            </div>
+                            <div className="progress mt-2" role="progressbar" aria-label={`Avance de ${objective.nombre}`} aria-valuenow={progress} aria-valuemin="0" aria-valuemax="100">
+                              <div className="progress-bar" style={{ width: `${progress}%` }} />
+                            </div>
+                            {objective.descripcion && <p className="small text-muted mb-0 mt-2">{objective.descripcion}</p>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <ProductivityGraph
                 objetivos={personalObjectives}
                 scopeLabel={`Mi plan personal · ${portal.profile.area || 'Mi departamento'}`}

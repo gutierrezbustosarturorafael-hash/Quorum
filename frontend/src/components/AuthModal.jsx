@@ -251,21 +251,32 @@ const AuthModal = ({ show, mode, onModeChange, onClose, onSuccess }) => {
                 ))}
               </>
             ) : loginOptions.length ? (
-              <Form.Group className="mb-3">
-                <Form.Label>Perfil y empresa</Form.Label>
-                <Form.Select
-                  value={selectedLoginOptionId}
-                  onChange={event => setSelectedLoginOptionId(event.target.value)}
-                  required
-                >
-                  <option value="">Selecciona un acceso</option>
+              <fieldset className="mb-3">
+                <legend className="form-label">Perfil y empresa</legend>
+                <div className="d-grid gap-2">
                   {loginOptions.map(option => (
-                    <option key={`${option.role}:${option.id}`} value={`${option.role}:${option.id}`}>
-                      {option.companyName} · {option.role === 'company' ? 'Organizador' : 'Colaborador'}
-                    </option>
+                    <Form.Check
+                      key={`${option.role}:${option.id}`}
+                      type="radio"
+                      name="login-option"
+                      id={`login-option-${option.role}-${option.id}`}
+                      className="border rounded-2 p-3"
+                      value={`${option.role}:${option.id}`}
+                      checked={selectedLoginOptionId === `${option.role}:${option.id}`}
+                      onChange={event => setSelectedLoginOptionId(event.target.value)}
+                      required
+                      label={(
+                        <>
+                          <strong>{option.companyName}</strong>
+                          <span className="d-block small text-muted">
+                            {option.role === 'company' ? 'Organizador' : 'Colaborador'}
+                          </span>
+                        </>
+                      )}
+                    />
                   ))}
-                </Form.Select>
-              </Form.Group>
+                </div>
+              </fieldset>
             ) : (
               <Form.Group className="mb-3">
                 <Form.Label>Contraseña</Form.Label>

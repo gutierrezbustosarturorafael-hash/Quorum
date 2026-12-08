@@ -331,6 +331,39 @@ const IndicadorPersonalEmpleado = mongoose.model('IndicadorPersonalEmpleado', in
 
 
 const normalizeArea = value => String(value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const validateSharedAreaObjectiveFields = data => {
+  const invalid = (message) => {
+    const error = new Error(message);
+    error.statusCode = 400;
+    throw error;
+  };
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    invalid('Los datos del indicador no son válidos.');
+  }
+  if (data.nombre !== undefined
+    && (typeof data.nombre !== 'string' || data.nombre.trim().length < 2 || data.nombre.trim().length > 160)) {
+    invalid('El nombre del indicador debe tener entre 2 y 160 caracteres.');
+  }
+  if (data.descripcion !== undefined
+    && (typeof data.descripcion !== 'string' || data.descripcion.trim().length > 1000)) {
+    invalid('La descripción del indicador no puede superar los 1000 caracteres.');
+  }
+  if (data.prioridad !== undefined && !['alta', 'media', 'baja'].includes(data.prioridad)) {
+    invalid('La prioridad del indicador no es válida.');
+  }
+  if (data.status !== undefined && !['pendiente', 'en-progreso', 'completado'].includes(data.status)) {
+    invalid('El estado del indicador no es válido.');
+  }
+  if (data.progreso !== undefined
+    && (!Number.isFinite(Number(data.progreso)) || Number(data.progreso) < 0 || Number(data.progreso) > 100)) {
+    invalid('El avance del indicador debe estar entre 0 y 100.');
+  }
+  if (data.tasks !== undefined && (!Array.isArray(data.tasks)
+    || data.tasks.length > 100
+    || data.tasks.some(task => typeof task !== 'string' || task.trim().length > 200))) {
+    invalid('La lista de pasos del indicador no es válida.');
+  }
+};
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const normalizeCronograma = (data = []) => {
@@ -569,8 +602,7 @@ class EmpresaModel {
   }
 
   static async getEmployeeTeamObjectives(empresaId, employeeProfile) {
-    if (employeeProfile?.rol !== 'directivo'
-      || (!employeeProfile.esJefeEmpresa && !employeeProfile.esJefeDepartamento && !employeeProfile.dirigeSubareas)) {
+    if (!this.isEmployeeAreaManager(employeeProfile)) {
       return [];
     }
     const company = await Empresa.findById(empresaId).select('departamentos');
@@ -633,12 +665,213 @@ class EmpresaModel {
     return [...new Set(areas.map(normalizeArea).filter(Boolean))];
   }
 
+  static isEmployeeAreaManager(employeeProfile) {
+    return employeeProfile?.rol === 'directivo'
+      && employeeProfile.asignacionConfirmada !== false;
+  }
+
+  static async getEmployeeAreaObjectiveScope(empresaId, employeeProfile, company = null) {
+    if (!this.isEmployeeAreaManager(employeeProfile)) {
+      const error = new Error('Solo un directivo o jefe de área puede administrar indicadores compartidos.');
+      error.statusCode = 403;
+      throw error;
+    }
+
+    const companyDocument = company || await Empresa.findById(empresaId)
+      .select('departamentos directivos subareasRegistradas objetivos');
+    if (!companyDocument) {
+      const error = new Error('No se encontró la empresa.');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const managedAreas = employeeProfile.esJefeEmpresa
+      ? (companyDocument.departamentos || []).map(area => String(area).trim()).filter(Boolean)
+      : this.getEmployeeManagedAreas(employeeProfile)
+        .map(area => (companyDocument.departamentos || []).find(
+          department => normalizeArea(department) === area
+        ))
+        .filter(Boolean);
+
+    if (!managedAreas.length) {
+      const error = new Error('No tienes un área asignada para administrar indicadores.');
+      error.statusCode = 403;
+      throw error;
+    }
+
+    const employeeSubareaManagers = await Empleado.find({ empresaId, dirigeSubareas: true })
+      .select('area areasACargo subareas')
+      .lean();
+    const subareasByDepartment = this.getSubareasPorDepartamento(
+      [...(companyDocument.directivos || []), ...employeeSubareaManagers],
+      companyDocument.subareasRegistradas || []
+    );
+    const managedAreaKeys = new Set(managedAreas.map(normalizeArea));
+    const targets = [
+      ...managedAreas,
+      ...Object.entries(subareasByDepartment)
+        .filter(([area]) => managedAreaKeys.has(normalizeArea(area)))
+        .flatMap(([, subareas]) => subareas)
+    ];
+
+    return {
+      company: companyDocument,
+      managedAreas,
+      allowedTargets: new Map(targets.map(target => [normalizeArea(target), String(target).trim()]))
+    };
+  }
+
+  static async addEmployeeManagedSubarea(empresaId, employeeId, areaValue, subareaValue) {
+    const manager = await Empleado.findOne({ _id: employeeId, empresaId });
+    const company = await Empresa.findById(empresaId)
+      .select('departamentos directivos subareasRegistradas');
+    if (!manager || !company || !this.isEmployeeAreaManager(manager)) {
+      const error = new Error('No tienes permisos para crear subáreas.');
+      error.statusCode = 403;
+      throw error;
+    }
+
+    const area = (company.departamentos || []).find(
+      department => normalizeArea(department) === normalizeArea(areaValue)
+    );
+    const managedAreas = this.getEmployeeManagedAreas(manager);
+    if (!area || !managedAreas.includes(normalizeArea(area))) {
+      const error = new Error('Solo puedes crear subáreas dentro de tus áreas asignadas.');
+      error.statusCode = 403;
+      throw error;
+    }
+
+    const subarea = String(subareaValue || '').trim();
+    if (subarea.length < 2 || subarea.length > 120) {
+      const error = new Error('El nombre de la subárea debe tener entre 2 y 120 caracteres.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const existingSubareas = this.getSubareasPorDepartamento(
+      [...(company.directivos || []), manager],
+      company.subareasRegistradas || []
+    );
+    const areaSubareas = Object.entries(existingSubareas)
+      .find(([department]) => normalizeArea(department) === normalizeArea(area))?.[1] || [];
+    if (areaSubareas.some(item => normalizeArea(item) === normalizeArea(subarea))) {
+      const error = new Error('Esa subárea ya está registrada en el área seleccionada.');
+      error.statusCode = 409;
+      throw error;
+    }
+    if (areaSubareas.length >= 30) {
+      const error = new Error('El área ya alcanzó el límite de 30 subáreas.');
+      error.statusCode = 409;
+      throw error;
+    }
+
+    let registration = (company.subareasRegistradas || []).find(
+      item => normalizeArea(item.area) === normalizeArea(area)
+    );
+    if (!registration) {
+      company.subareasRegistradas.push({ area, subareas: [subarea] });
+    } else {
+      registration.subareas.push(subarea);
+    }
+    await company.save();
+    return { area, subarea };
+  }
+
+  static async createEmployeeAreaObjective(empresaId, employeeProfile, data) {
+    validateSharedAreaObjectiveFields(data);
+    const { company, allowedTargets } = await this.getEmployeeAreaObjectiveScope(
+      empresaId,
+      employeeProfile
+    );
+    const requestedTargets = Array.isArray(data.areasInvolucradas)
+      ? data.areasInvolucradas
+      : [];
+    if (data.tipoArea !== 'especifico' || !requestedTargets.length) {
+      const error = new Error('Selecciona el área o subárea específica del indicador.');
+      error.statusCode = 400;
+      throw error;
+    }
+    const targets = [...new Set(requestedTargets.map(target => {
+      const normalizedTarget = normalizeArea(target);
+      const canonicalTarget = allowedTargets.get(normalizedTarget);
+      if (!canonicalTarget) {
+        const error = new Error('Solo puedes crear indicadores en tus áreas o subáreas asignadas.');
+        error.statusCode = 403;
+        throw error;
+      }
+      return canonicalTarget;
+    }))];
+    const objective = {
+      nombre: String(data.nombre || '').trim(),
+      prioridad: data.prioridad || 'media',
+      progreso: Number(data.progreso) || 0,
+      status: data.status || 'pendiente',
+      descripcion: String(data.descripcion || '').trim(),
+      tasks: Array.isArray(data.tasks) ? data.tasks : [],
+      tipoArea: 'especifico',
+      areasInvolucradas: targets
+    };
+
+    company.objetivos.push(objective);
+    await company.save();
+    return company.objetivos[company.objetivos.length - 1];
+  }
+
+  static async updateEmployeeAreaObjective(empresaId, employeeProfile, objectiveId, data) {
+    validateSharedAreaObjectiveFields(data);
+    const { company, allowedTargets } = await this.getEmployeeAreaObjectiveScope(
+      empresaId,
+      employeeProfile
+    );
+    const objective = company.objetivos.id(objectiveId);
+    if (!objective || objective.tipoArea !== 'especifico'
+      || !(objective.areasInvolucradas || []).length
+      || objective.areasInvolucradas.some(target => !allowedTargets.has(normalizeArea(target)))) {
+      const error = new Error('No se encontró un indicador de tus áreas asignadas.');
+      error.statusCode = 404;
+      throw error;
+    }
+    if (data.areasInvolucradas !== undefined) {
+      const requestedTargets = Array.isArray(data.areasInvolucradas) ? data.areasInvolucradas : [];
+      if (!requestedTargets.length || requestedTargets.some(target => !allowedTargets.has(normalizeArea(target)))) {
+        const error = new Error('Selecciona únicamente tus áreas o subáreas asignadas.');
+        error.statusCode = 403;
+        throw error;
+      }
+      data.areasInvolucradas = [...new Set(requestedTargets.map(
+        target => allowedTargets.get(normalizeArea(target))
+      ))];
+    }
+    const updates = ['nombre', 'prioridad', 'progreso', 'status', 'descripcion', 'tasks', 'areasInvolucradas'];
+    updates.forEach(field => {
+      if (data[field] !== undefined) objective[field] = data[field];
+    });
+    validateSharedAreaObjectiveFields(objective.toObject());
+    await company.save();
+    return objective;
+  }
+
+  static async deleteEmployeeAreaObjective(empresaId, employeeProfile, objectiveId) {
+    const { company, allowedTargets } = await this.getEmployeeAreaObjectiveScope(
+      empresaId,
+      employeeProfile
+    );
+    const objective = company.objetivos.id(objectiveId);
+    if (!objective || objective.tipoArea !== 'especifico'
+      || !(objective.areasInvolucradas || []).length
+      || objective.areasInvolucradas.some(target => !allowedTargets.has(normalizeArea(target)))) {
+      const error = new Error('No se encontró un indicador de tus áreas asignadas.');
+      error.statusCode = 404;
+      throw error;
+    }
+    company.objetivos.pull(objectiveId);
+    await company.save();
+  }
+
   static async addEmployeeToManagedArea(empresaId, managerId, profile) {
     const manager = await Empleado.findOne({ _id: managerId, empresaId });
     const company = await Empresa.findById(empresaId).select('departamentos directivos subareasRegistradas');
-    if (!manager || !company
-      || manager.rol !== 'directivo'
-      || (!manager.esJefeEmpresa && !manager.esJefeDepartamento && !manager.dirigeSubareas)) {
+    if (!manager || !company || !this.isEmployeeAreaManager(manager)) {
       const error = new Error('No tienes permisos para administrar colaboradores.');
       error.statusCode = 403;
       throw error;
@@ -1698,7 +1931,9 @@ class EmpresaModel {
       email,
       area,
       areasACargo: empleado.areasACargo || [],
-      cargo: empleado.esJefeEmpresa ? 'Dirección de empresa' : 'Dirección de departamento',
+      cargo: empleado.esJefeEmpresa
+        ? 'Dirección de empresa'
+        : empleado.esJefeDepartamento ? 'Jefe de área' : 'Directivo',
       telefono: empleado.telefono || '',
       trabajadoresACargo: empleado.trabajadoresACargo || 0,
       subareas: empleado.dirigeSubareas ? empleado.subareas || [] : [],
@@ -1721,37 +1956,29 @@ class EmpresaModel {
   }
 
   static async getEmployeeAreaObjectives(empresaId, employeeProfile) {
-    if (employeeProfile?.rol !== 'directivo'
-      || !(employeeProfile.esJefeEmpresa || employeeProfile.esJefeDepartamento || employeeProfile.dirigeSubareas)) {
+    if (!['directivo', 'trabajador'].includes(employeeProfile?.rol)
+      || employeeProfile.asignacionConfirmada === false) {
       return [];
     }
     const company = await Empresa.findById(empresaId).select('objetivos directivos subareasRegistradas');
     if (!company) return [];
-    if (employeeProfile.esJefeEmpresa) {
-      const empleadosDirectivos = await Empleado.find({ empresaId, dirigeSubareas: true })
-        .select('area areasACargo subareas')
-        .lean();
-      const subareas = new Set(
-        Object.values(this.getSubareasPorDepartamento([
-          ...(company.directivos || []),
-          ...empleadosDirectivos
-        ], company.subareasRegistradas || []))
-          .flat()
-          .map(normalizeArea)
-      );
-      return (company.objetivos || [])
-        .filter(objective => objective.tipoArea === 'general'
-          || !(objective.areasInvolucradas || []).some(area => subareas.has(normalizeArea(area))))
-        .map(objective => objective.toObject());
-    }
-    const managedAreas = [
-      ...this.getEmployeeManagedAreas(employeeProfile),
-      ...(employeeProfile.dirigeSubareas ? employeeProfile.subareas || [] : [])
-    ].map(normalizeArea);
+    const isManager = this.isEmployeeAreaManager(employeeProfile);
+    const scopedAreas = isManager
+      ? (await this.getEmployeeAreaObjectiveScope(empresaId, employeeProfile, company)).allowedTargets
+      : new Map([employeeProfile.area, employeeProfile.subarea]
+        .filter(Boolean)
+        .map(area => [normalizeArea(area), String(area).trim()]));
+
     return (company.objetivos || [])
-      .filter(objective => objective.tipoArea === 'general'
-        || (objective.areasInvolucradas || []).some(area => managedAreas.includes(normalizeArea(area))))
-      .map(objective => objective.toObject());
+      .filter(objective => objective.tipoArea === 'especifico'
+        && (objective.areasInvolucradas || []).some(area => scopedAreas.has(normalizeArea(area))))
+      .map(objective => {
+        const objectiveData = objective.toObject();
+        objectiveData.canAdministrar = isManager
+          && (objective.areasInvolucradas || []).length > 0
+          && objective.areasInvolucradas.every(area => scopedAreas.has(normalizeArea(area)));
+        return objectiveData;
+      });
   }
 
   static async updateEmpleadoProfile(empresaId, empleadoId, profile) {
@@ -1995,7 +2222,7 @@ class EmpresaModel {
       trabajadoresACargo: Math.max(0, Number(profile.trabajadoresACargo) || 0),
       dirigeSubareas: rol === 'directivo' && Boolean(profile.dirigeSubareas),
       subareas: rol === 'directivo' && profile.dirigeSubareas ? subareas : [],
-      esJefeDepartamento: rol === 'directivo' && !esJefeEmpresa,
+      esJefeDepartamento: rol === 'directivo' && Boolean(profile.esJefeDepartamento),
       esJefeEmpresa,
       liderazgoConfirmado: true,
       jefaturaConfirmada: true,
@@ -2009,7 +2236,9 @@ class EmpresaModel {
         email,
         area,
         areasACargo: empleado.areasACargo,
-        cargo: esJefeEmpresa ? 'Dirección de empresa' : 'Dirección de departamento',
+        cargo: esJefeEmpresa
+          ? 'Dirección de empresa'
+          : empleado.esJefeDepartamento ? 'Jefe de área' : 'Directivo',
         telefono: empleado.telefono,
         trabajadoresACargo: empleado.trabajadoresACargo,
         subareas: empleado.subareas,

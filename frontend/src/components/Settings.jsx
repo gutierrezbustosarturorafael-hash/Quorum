@@ -83,7 +83,7 @@ const Settings = ({
     nombre: '', email: '', rol: 'trabajador', area: '', subarea: '',
     areasACargo: [],
     password: '', telefono: '', trabajadoresACargo: 0,
-    dirigeSubareas: false, subareas: []
+    dirigeSubareas: false, subareas: [], esJefeDepartamento: false, esJefeEmpresa: false
   });
   const [inviteCodeError, setInviteCodeError] = useState('');
   const [inviteCodeMessage, setInviteCodeMessage] = useState('');
@@ -129,9 +129,11 @@ const Settings = ({
   const companyId = companyData?._id || companyData?.id;
   const isCompanySection = section === 'empresa';
   const areasAssignedToOtherDirectors = getDirectorAssignedAreas(companyData?.directivos || []);
-  const getEmployeeRoleLabel = role => role === 'trabajador'
+  const getEmployeeRoleLabel = employee => employee.rol === 'trabajador'
     ? 'Colaborador'
-    : role === 'directivo' ? 'Encargado de área' : role || 'Pendiente';
+    : employee.rol === 'directivo'
+      ? employee.esJefeDepartamento ? 'Jefe de área' : 'Directivo'
+      : employee.rol || 'Pendiente';
 
   useEffect(() => {
     if (!companyId || companyData?.codigoInvitacion || inviteCodeAttemptedFor.current === String(companyId)) return;
@@ -345,7 +347,9 @@ const Settings = ({
             subareas: response.data.dirigeSubareas ? response.data.subareas || [] : [],
             esJefeEmpresa: Boolean(response.data.esJefeEmpresa),
             tieneCuenta: Boolean(response.data.tieneCuenta),
-            cargo: response.data.esJefeEmpresa ? 'Dirección de empresa' : 'Dirección de departamento'
+            cargo: response.data.esJefeEmpresa
+              ? 'Dirección de empresa'
+              : response.data.esJefeDepartamento ? 'Jefe de área' : 'Directivo'
           }] : [])
         ],
         empleados: (current.empleados || []).map(employee =>
@@ -382,7 +386,7 @@ const Settings = ({
             email: employee.email,
             area: employee.area,
             areasACargo: employee.areasACargo || [],
-            cargo: employee.esJefeEmpresa ? 'Dirección de empresa' : 'Dirección de departamento',
+            cargo: employee.esJefeEmpresa ? 'Dirección de empresa' : employee.esJefeDepartamento ? 'Jefe de área' : 'Directivo',
             telefono: employee.telefono || '',
             trabajadoresACargo: employee.trabajadoresACargo || 0,
             subareas: employee.dirigeSubareas ? employee.subareas || [] : [],
@@ -394,7 +398,7 @@ const Settings = ({
         nombre: '', email: '', rol: 'trabajador', area: '', subarea: '',
         areasACargo: [],
         password: '', telefono: '', trabajadoresACargo: 0,
-        dirigeSubareas: false, subareas: []
+        dirigeSubareas: false, subareas: [], esJefeDepartamento: false, esJefeEmpresa: false
       });
       setEmployeeMessage('La cuenta está lista. Comparte con la persona el correo y la contraseña inicial para que pueda entrar.');
     } catch (error) {
@@ -871,16 +875,21 @@ const Settings = ({
               <Form.Group className="mb-3">
                 <Form.Label>Puesto</Form.Label>
                 <Form.Select
-                  value={newEmployee.rol}
+                  value={newEmployee.rol === 'trabajador'
+                    ? 'trabajador'
+                    : newEmployee.esJefeDepartamento ? 'jefe_area' : 'directivo'}
                   onChange={event => setNewEmployee(current => ({
                     ...current,
-                    rol: event.target.value,
-                    dirigeSubareas: event.target.value === 'directivo' ? current.dirigeSubareas : false,
-                    subareas: event.target.value === 'directivo' ? current.subareas : []
+                    rol: event.target.value === 'trabajador' ? 'trabajador' : 'directivo',
+                    esJefeDepartamento: event.target.value === 'jefe_area',
+                    esJefeEmpresa: false,
+                    dirigeSubareas: event.target.value !== 'trabajador' ? current.dirigeSubareas : false,
+                    subareas: event.target.value !== 'trabajador' ? current.subareas : []
                   }))}
                 >
                   <option value="trabajador">Colaborador</option>
-                  <option value="directivo">Encargado de área</option>
+                  <option value="directivo">Directivo</option>
+                  <option value="jefe_area">Jefe de área</option>
                 </Form.Select>
               </Form.Group>
             </Col>
@@ -1013,23 +1022,28 @@ const Settings = ({
                       <td>{isEditing ? (
                         <Form.Select
                           aria-label="Puesto del colaborador"
-                          value={employeeDraft.rol}
+                          value={employeeDraft.rol === 'trabajador'
+                            ? 'trabajador'
+                            : employeeDraft.esJefeDepartamento ? 'jefe_area' : 'directivo'}
                           onChange={event => setEmployeeDraft(current => {
-                            const rol = event.target.value;
+                            const selectedRole = event.target.value;
+                            const rol = selectedRole === 'trabajador' ? 'trabajador' : 'directivo';
                             return {
                               ...current,
                               rol,
-                              esJefeDepartamento: rol === 'directivo' && !current.esJefeEmpresa,
-                              esJefeEmpresa: rol === 'directivo' && current.esJefeEmpresa,
+                              esJefeDepartamento: selectedRole === 'jefe_area',
+                              esJefeEmpresa: false,
                               dirigeSubareas: rol === 'directivo' && current.dirigeSubareas,
                               subareas: rol === 'directivo' && current.dirigeSubareas ? current.subareas : [],
                               areasACargo: rol === 'directivo' ? current.areasACargo : []
                             };
                           })}
                         >
-                          <option value="">Seleccionar</option><option value="trabajador">Colaborador</option><option value="directivo">Encargado de área</option>
+                          <option value="trabajador">Colaborador</option>
+                          <option value="directivo">Directivo</option>
+                          <option value="jefe_area">Jefe de área</option>
                         </Form.Select>
-                      ) : getEmployeeRoleLabel(empleado.rol)}</td>
+                      ) : getEmployeeRoleLabel(empleado)}</td>
                       <td>{isEditing ? (
                         <Form.Select aria-label="Área del colaborador" value={employeeDraft.area} onChange={event => setEmployeeDraft(current => ({ ...current, area: event.target.value, subarea: '' }))}>
                           <option value="">Seleccionar</option>
