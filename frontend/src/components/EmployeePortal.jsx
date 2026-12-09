@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Card, Container, Form, Modal, Spinner } from 'react-bootstrap';
-import { ArrowUpRight, BriefcaseBusiness, Building2, CalendarDays, Clock3, FileSpreadsheet, FileText, MapPin, Moon, Pencil, Plus, Settings2, Sun, Target, Trash2, UserRound, Users, X } from 'lucide-react';
+import { ArrowUpRight, BriefcaseBusiness, Building2, CalendarDays, ClipboardList, Clock3, FileSpreadsheet, FileText, MapPin, Moon, Pencil, Plus, Settings2, Sun, Target, Trash2, UserRound, Users, X } from 'lucide-react';
 import ApiService from '../services/apiService';
+import AgreementLedger from './AgreementLedger';
 import RisingLines from './RisingLines';
 import PrivacyNotice from './PrivacyNotice';
 import ProductivityGraph from './ProductivityGraph';
@@ -10,6 +11,7 @@ import { sortMeetingsByProximity } from '../utils/meetingDate';
 
 const API_URL = import.meta.env.VITE_API_URL || import.meta.env.REACT_APP_API_URL || 'http://localhost:5000/api';
 const SERVER_URL = API_URL.replace(/\/api\/?$/, '').replace(/\/+$/, '');
+const MAX_EMPLOYEE_MEETING_IMAGES = 4;
 const getTodayLocalDate = () => {
   const date = new Date();
   const offset = date.getTimezoneOffset() * 60000;
@@ -211,6 +213,9 @@ const EmployeePortal = ({ companyId }) => {
   const [largeText, setLargeText] = useState(() => localStorage.getItem('quorumEmployeeLargeText') === 'true');
   const [reduceMotion, setReduceMotion] = useState(() => localStorage.getItem('quorumEmployeeReduceMotion') === 'true');
   const [activeEmployeeSection, setActiveEmployeeSection] = useState('plan');
+  const [employeeAgreementLedger, setEmployeeAgreementLedger] = useState([]);
+  const [employeeAgreementLedgerLoading, setEmployeeAgreementLedgerLoading] = useState(false);
+  const [employeeAgreementLedgerError, setEmployeeAgreementLedgerError] = useState('');
   const [companyMeetingDate, setCompanyMeetingDate] = useState('');
   const [expandedCompanyMeetingIds, setExpandedCompanyMeetingIds] = useState(() => new Set());
   const [showEmployeeSettings, setShowEmployeeSettings] = useState(false);
@@ -274,8 +279,11 @@ const EmployeePortal = ({ companyId }) => {
   const [portal, setPortal] = useState(null);
   const [uploadingSpreadsheetMeetingId, setUploadingSpreadsheetMeetingId] = useState('');
   const [pendingSpreadsheetFiles, setPendingSpreadsheetFiles] = useState({});
+  const [uploadingMeetingImagesId, setUploadingMeetingImagesId] = useState('');
+  const [pendingMeetingImages, setPendingMeetingImages] = useState({});
   const [deletingSpreadsheetDocumentId, setDeletingSpreadsheetDocumentId] = useState('');
   const [spreadsheetUploadErrors, setSpreadsheetUploadErrors] = useState({});
+  const [meetingImageErrors, setMeetingImageErrors] = useState({});
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPersonalMeetingForm, setShowPersonalMeetingForm] = useState(false);
@@ -326,20 +334,21 @@ const EmployeePortal = ({ companyId }) => {
     setPortal(response.data);
   }, []);
 
-  const uploadMeetingSpreadsheet = async (meeting, file) => {
-    if (!authenticated || !file) return;
-    const extension = file.name.toLowerCase().split('.').pop();
-    if (!['xlsx', 'xls', 'xlsb'].includes(extension)) {
+  const uploadMeetingSpreadsheet = async (meeting, files) => {
+    if (!authenticated || !files?.length) return;
+    const invalidFile = files.find(file => !['xlsx', 'xls', 'xlsb'].includes(file.name.toLowerCase().split('.').pop()));
+    if (invalidFile) {
       setSpreadsheetUploadErrors(current => ({
         ...current,
-        [meeting.id || meeting._id]: 'Solo puedes subir archivos Excel (.xlsx, .xls o .xlsb).'
+        [meeting.id || meeting._id]: `"${invalidFile.name}" no es Excel. Solo puedes subir archivos .xlsx, .xls o .xlsb.`
       }));
       return;
     }
-    if (file.size > 15 * 1024 * 1024) {
+    const oversizedFile = files.find(file => file.size > 15 * 1024 * 1024);
+    if (oversizedFile) {
       setSpreadsheetUploadErrors(current => ({
         ...current,
-        [meeting.id || meeting._id]: 'El archivo supera el límite de 15 MB.'
+        [meeting.id || meeting._id]: `"${oversizedFile.name}" supera el límite de 15 MB.`
       }));
       return;
     }
@@ -348,7 +357,7 @@ const EmployeePortal = ({ companyId }) => {
     setUploadingSpreadsheetMeetingId(meetingId);
     setSpreadsheetUploadErrors(current => ({ ...current, [meetingId]: '' }));
     try {
-      await ApiService.uploadEmployeeMeetingSpreadsheet(meetingId, file);
+      await ApiService.uploadEmployeeMeetingSpreadsheet(meetingId, files);
       setPendingSpreadsheetFiles(current => {
         const next = { ...current };
         delete next[meetingId];
@@ -362,6 +371,51 @@ const EmployeePortal = ({ companyId }) => {
       }));
     } finally {
       setUploadingSpreadsheetMeetingId('');
+    }
+  };
+
+  const uploadMeetingImages = async (meeting, images) => {
+    if (!authenticated || !images?.length) return;
+    const meetingId = String(meeting.id || meeting._id);
+    const existingCount = (meeting.imagenesParticipantes || []).length;
+    if (existingCount + images.length > MAX_EMPLOYEE_MEETING_IMAGES) {
+      setMeetingImageErrors(current => ({
+        ...current,
+        [meetingId]: `Puedes subir hasta ${MAX_EMPLOYEE_MEETING_IMAGES} imágenes a esta reunión.`
+      }));
+      return;
+    }
+    const invalidFile = images.find(file => {
+      const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+      return !['.jpg', '.jpeg', '.png', '.webp'].includes(extension)
+        || file.size > 2 * 1024 * 1024
+        || (file.type && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type));
+    });
+    if (invalidFile) {
+      setMeetingImageErrors(current => ({
+        ...current,
+        [meetingId]: `"${invalidFile.name}" no es válida. Usa JPG, PNG o WebP de hasta 2 MB.`
+      }));
+      return;
+    }
+
+    setUploadingMeetingImagesId(meetingId);
+    setMeetingImageErrors(current => ({ ...current, [meetingId]: '' }));
+    try {
+      await ApiService.uploadEmployeeMeetingImages(meetingId, images);
+      setPendingMeetingImages(current => {
+        const next = { ...current };
+        delete next[meetingId];
+        return next;
+      });
+      await loadPortal();
+    } catch (uploadError) {
+      setMeetingImageErrors(current => ({
+        ...current,
+        [meetingId]: uploadError.message || 'No se pudieron subir las imágenes. Inténtalo de nuevo.'
+      }));
+    } finally {
+      setUploadingMeetingImagesId('');
     }
   };
 
@@ -754,6 +808,62 @@ const EmployeePortal = ({ companyId }) => {
   const canManageTeam = portal?.profile?.rol === 'directivo'
     && portal.profile.asignacionConfirmada !== false;
 
+  useEffect(() => {
+    if (!canManageTeam || !portal?.profileComplete) {
+      setEmployeeAgreementLedger([]);
+      setEmployeeAgreementLedgerLoading(false);
+      setEmployeeAgreementLedgerError('');
+      return undefined;
+    }
+
+    let cancelled = false;
+    setEmployeeAgreementLedgerLoading(true);
+    setEmployeeAgreementLedgerError('');
+    ApiService.getEmployeeAgreementLedger()
+      .then(response => {
+        if (cancelled) return;
+        if (!response.success) {
+          throw new Error(response.message || 'No se pudo cargar la bitácora de acuerdos.');
+        }
+        setEmployeeAgreementLedger(response.data?.acuerdos || []);
+      })
+      .catch(error => {
+        if (!cancelled) {
+          setEmployeeAgreementLedgerError(error.message || 'No se pudo cargar la bitácora de acuerdos.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setEmployeeAgreementLedgerLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [canManageTeam, portal?.profileComplete, portal?.profile?._id, portal?.empresa?._id]);
+
+  const updateEmployeeAgreementStatus = async (agreement, estado) => {
+    setEmployeeAgreementLedgerError('');
+    try {
+      const response = await ApiService.updateEmployeeAgreementStatus(agreement, estado);
+      if (!response.success || !response.data?.acuerdo) {
+        throw new Error(response.message || 'No se pudo actualizar el acuerdo.');
+      }
+      const updatedAgreement = response.data.acuerdo;
+      setEmployeeAgreementLedger(current => current.map(item =>
+        item.reunionId === agreement.reunionId
+          && item.seguimientoId === agreement.seguimientoId
+          && item.acuerdoId === agreement.acuerdoId
+          ? {
+              ...item,
+              estado: updatedAgreement.estado,
+              historial: updatedAgreement.historial || [],
+              actualizadoEn: updatedAgreement.updatedAt || item.actualizadoEn
+            }
+          : item
+      ));
+    } catch (error) {
+      setEmployeeAgreementLedgerError(error.message || 'No se pudo actualizar el acuerdo.');
+    }
+  };
+
   const toggleCompanyMeeting = meetingId => {
     setExpandedCompanyMeetingIds(current => {
       const next = new Set(current);
@@ -1076,6 +1186,9 @@ const EmployeePortal = ({ companyId }) => {
     const canUploadSpreadsheet = Boolean(employeeArea)
       && meeting.categoriaEmpleado !== 'personal'
       && (companyWide || meetingAreas.includes(employeeArea));
+    const canUploadMeetingImages = meeting.categoriaEmpleado === 'personal'
+      || companyWide
+      || meetingAreas.includes(employeeArea);
     return (
     <Card key={meetingId} className="employee-meeting-card h-100">
       <Card.Body>
@@ -1126,6 +1239,29 @@ const EmployeePortal = ({ companyId }) => {
           <div className="employee-meeting-area"><BriefcaseBusiness size={15} />{meeting.departamentos.join(', ')}</div>
         )}
         {meeting.objetivo && <p className="employee-meeting-objective">{meeting.objetivo}</p>}
+        {(meeting.imagenesParticipantes || []).length > 0 && (
+          <div className="employee-meeting-documents mt-3">
+            <div className="small fw-semibold w-100">Mis imágenes de esta reunión</div>
+            <div className="d-flex flex-wrap gap-2">
+              {meeting.imagenesParticipantes.map(image => (
+                <a
+                  key={image._id || image.url}
+                  href={documentUrl(image)}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`Abrir ${image.nombreArchivo || 'imagen'}`}
+                >
+                  <img
+                    src={documentUrl(image)}
+                    alt={image.nombreArchivo || 'Imagen que subiste a la reunión'}
+                    loading="lazy"
+                    style={{ width: '96px', height: '72px', objectFit: 'cover', borderRadius: '6px' }}
+                  />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
         {(meeting.documentos || []).length > 0 && (
           <div className="employee-meeting-documents">
             {meeting.documentos.map(document => {
@@ -1175,24 +1311,27 @@ const EmployeePortal = ({ companyId }) => {
               </Form.Label>
               <Form.Control
                 type="file"
+                multiple
                 accept=".xlsx,.xls,.xlsb,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.ms-excel.sheet.binary.macroEnabled.12"
                 disabled={uploadingSpreadsheetMeetingId === meetingId}
                 onChange={event => {
-                  const file = event.target.files?.[0];
-                  if (file) {
-                    setPendingSpreadsheetFiles(current => ({ ...current, [meetingId]: file }));
+                  const files = Array.from(event.target.files || []);
+                  if (files.length) {
+                    setPendingSpreadsheetFiles(current => ({ ...current, [meetingId]: files }));
                     setSpreadsheetUploadErrors(current => ({ ...current, [meetingId]: '' }));
                   }
                   event.target.value = '';
                 }}
               />
               <Form.Text className="text-muted">
-                Selecciona un Excel y pulsa «Subir documento» para confirmar la carga.
+                Selecciona uno o varios Excel y pulsa «Subir documentos» para confirmar la carga.
               </Form.Text>
             </Form.Group>
-            {pendingSpreadsheetFiles[meetingId] && (
+            {pendingSpreadsheetFiles[meetingId]?.length > 0 && (
               <div className="d-flex flex-wrap align-items-center gap-2">
-                <span className="small text-muted">{pendingSpreadsheetFiles[meetingId].name}</span>
+                <span className="small text-muted">
+                  {pendingSpreadsheetFiles[meetingId].map(file => file.name).join(', ')}
+                </span>
                 <Button
                   type="button"
                   size="sm"
@@ -1200,7 +1339,7 @@ const EmployeePortal = ({ companyId }) => {
                   onClick={() => uploadMeetingSpreadsheet(meeting, pendingSpreadsheetFiles[meetingId])}
                   disabled={uploadingSpreadsheetMeetingId === meetingId}
                 >
-                  <FileSpreadsheet size={15} className="me-1" />Subir documento
+                  <FileSpreadsheet size={15} className="me-1" />Subir documentos
                 </Button>
                 <Button
                   type="button"
@@ -1215,6 +1354,67 @@ const EmployeePortal = ({ companyId }) => {
                 >
                   Cancelar
                 </Button>
+              </div>
+            )}
+            {canUploadMeetingImages && (
+              <div className="employee-meeting-documents mt-3">
+                <Form.Group className="w-100">
+                  <Form.Label className="small fw-semibold mb-1">
+                    Subir imágenes a esta reunión (máximo 4 por persona, 2 MB cada una)
+                  </Form.Label>
+                  <Form.Control
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    multiple
+                    disabled={uploadingMeetingImagesId === meetingId
+                      || (meeting.imagenesParticipantes || []).length >= MAX_EMPLOYEE_MEETING_IMAGES}
+                    onChange={event => {
+                      const images = Array.from(event.target.files || []);
+                      if (images.length) {
+                        setPendingMeetingImages(current => ({ ...current, [meetingId]: images }));
+                        setMeetingImageErrors(current => ({ ...current, [meetingId]: '' }));
+                      }
+                      event.target.value = '';
+                    }}
+                  />
+                  <Form.Text className="text-muted">
+                    Solo tú y la persona organizadora podrán ver las imágenes que subas.
+                  </Form.Text>
+                </Form.Group>
+                {pendingMeetingImages[meetingId]?.length > 0 && (
+                  <div className="d-flex flex-wrap align-items-center gap-2">
+                    <span className="small text-muted">
+                      {pendingMeetingImages[meetingId].map(file => file.name).join(', ')}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      onClick={() => uploadMeetingImages(meeting, pendingMeetingImages[meetingId])}
+                      disabled={uploadingMeetingImagesId === meetingId}
+                    >
+                      {uploadingMeetingImagesId === meetingId
+                        ? <><Spinner size="sm" className="me-1" />Subiendo...</>
+                        : 'Subir imágenes'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline-secondary"
+                      onClick={() => setPendingMeetingImages(current => {
+                        const next = { ...current };
+                        delete next[meetingId];
+                        return next;
+                      })}
+                      disabled={uploadingMeetingImagesId === meetingId}
+                    >
+                      Cancelar
+                    </Button>
+                  </div>
+                )}
+                {meetingImageErrors[meetingId] && (
+                  <Alert variant="danger" className="w-100 mb-0 py-2">{meetingImageErrors[meetingId]}</Alert>
+                )}
               </div>
             )}
             {spreadsheetUploadErrors[meetingId] && (
@@ -1270,9 +1470,14 @@ const EmployeePortal = ({ companyId }) => {
                 Organigrama
               </button>
               {canManageTeam && portal.profileComplete && (
-                <button type="button" aria-pressed={activeEmployeeSection === 'team'} className={activeEmployeeSection === 'team' ? 'active' : ''} onClick={() => setActiveEmployeeSection('team')}>
-                  Equipo
-                </button>
+                <>
+                  <button type="button" aria-pressed={activeEmployeeSection === 'team'} className={activeEmployeeSection === 'team' ? 'active' : ''} onClick={() => setActiveEmployeeSection('team')}>
+                    Equipo
+                  </button>
+                  <button type="button" aria-pressed={activeEmployeeSection === 'agreements'} className={activeEmployeeSection === 'agreements' ? 'active' : ''} onClick={() => setActiveEmployeeSection('agreements')}>
+                    Bitácora de acuerdos
+                  </button>
+                </>
               )}
             </nav>
           )}
@@ -2240,6 +2445,25 @@ const EmployeePortal = ({ companyId }) => {
                 </div>
               )}
             </section>}
+
+            {!assignmentPending && canManageTeam && activeEmployeeSection === 'agreements' && (
+              <section id="employee-agreement-ledger" className="employee-meetings-section mb-4">
+                <div className="employee-section-heading mb-3">
+                  <div className="employee-section-icon"><ClipboardList size={19} /></div>
+                  <div className="flex-grow-1">
+                    <span className="employee-profile-caption">SEGUIMIENTO</span>
+                    <h2>Bitácora de acuerdos</h2>
+                    <p>Acuerdos de tus áreas y subáreas asignadas, con historial de cambios.</p>
+                  </div>
+                </div>
+                <AgreementLedger
+                  agreements={employeeAgreementLedger}
+                  loading={employeeAgreementLedgerLoading}
+                  error={employeeAgreementLedgerError}
+                  onUpdateStatus={updateEmployeeAgreementStatus}
+                />
+              </section>
+            )}
 
           </>
         )}

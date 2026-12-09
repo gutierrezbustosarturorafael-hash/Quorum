@@ -32,11 +32,22 @@ const fodaSchema = new mongoose.Schema({
   amenazas: { type: [String], default: [] }
 }, { timestamps: true });
 
+const acuerdoHistorialSchema = new mongoose.Schema({
+  accion: { type: String, enum: ['creado', 'estado', 'archivado', 'reactivado'], required: true },
+  estado: { type: String, enum: ['pendiente', 'en-proceso', 'completado'], required: true },
+  actorNombre: { type: String, required: true, maxlength: 160 },
+  actorEmail: { type: String, default: '', maxlength: 254 },
+  actorTipo: { type: String, enum: ['organizador', 'directivo', 'sistema'], default: 'sistema' },
+  registradoEn: { type: Date, default: Date.now }
+}, { _id: true });
+
 const acuerdoSchema = new mongoose.Schema({
   descripcion: { type: String, required: true },
   responsable: { type: String, default: '' },
   fechaCompromiso: { type: String, default: '' },
-  estado: { type: String, enum: ['pendiente', 'en-proceso', 'completado'], default: 'pendiente' }
+  estado: { type: String, enum: ['pendiente', 'en-proceso', 'completado'], default: 'pendiente' },
+  activo: { type: Boolean, default: true },
+  historial: { type: [acuerdoHistorialSchema], default: [] }
 }, { timestamps: true });
 
 const objetivoReunionSchema = new mongoose.Schema({
@@ -48,6 +59,15 @@ const objetivoReunionSchema = new mongoose.Schema({
   status: { type: String, enum: ['pendiente', 'en-progreso', 'completado'], default: 'pendiente' },
   fechaDefinicion: { type: Date, default: Date.now }
 }, { _id: true, timestamps: true });
+
+const asistenciaReunionSchema = new mongoose.Schema({
+  personaId: { type: String, required: true, trim: true, maxlength: 160 },
+  nombre: { type: String, required: true, trim: true, maxlength: 160 },
+  area: { type: String, default: '', trim: true, maxlength: 160 },
+  tipo: { type: String, enum: ['directivo', 'colaborador', 'participante', 'invitado'], required: true },
+  estatus: { type: String, enum: ['presente', 'ausente', 'retardo'], required: true },
+  horaLlegada: { type: String, default: '', match: /^$|^([01]\d|2[0-3]):[0-5]\d$/ }
+}, { _id: true });
 
 const objetivoSchema = new mongoose.Schema({
   nombre: { type: String, required: true },
@@ -95,6 +115,15 @@ const convocatoriaImagenSchema = new mongoose.Schema({
   fechaSubida: { type: Date, default: Date.now }
 }, { _id: true });
 
+const imagenParticipanteSchema = new mongoose.Schema({
+  empleadoId: { type: mongoose.Schema.Types.ObjectId, ref: 'Empleado', required: true },
+  nombreCargador: { type: String, default: '' },
+  nombreArchivo: { type: String, required: true },
+  contentType: { type: String, enum: ['image/jpeg', 'image/png', 'image/webp'], required: true },
+  url: { type: String, required: true },
+  fechaSubida: { type: Date, default: Date.now }
+}, { _id: true });
+
 const seguimientoSchema = new mongoose.Schema({
   titulo: { type: String, required: true },
   fecha: { type: String, required: true },
@@ -135,6 +164,7 @@ const reunionSchema = new mongoose.Schema({
   departamentos: { type: [String], default: [] },
   agenda: { type: [String], default: [] },
   acuerdos: { type: [acuerdoSchema], default: [] },
+  asistencia: { type: [asistenciaReunionSchema], default: [] },
   conclusion: { type: String, default: '' },
   minuta: { type: String, default: '' },
   status: { type: String, enum: MEETING_STATUSES, set: normalizeMeetingStatus, default: 'pendiente' },
@@ -151,6 +181,7 @@ const reunionSchema = new mongoose.Schema({
   convocatoriaEnviada: { type: Boolean, default: false },
   fechaConvocatoria: { type: Date },
   convocatoriaImagenes: { type: [convocatoriaImagenSchema], default: [] },
+  imagenesParticipantes: { type: [imagenParticipanteSchema], default: [] },
   cronograma: { type: [cronogramaAreaSchema], default: [] },
   documentos: { type: [documentoAreaSchema], default: [] },
   indicadoresVinculados: { type: [String], default: [] },
@@ -331,6 +362,84 @@ const IndicadorPersonalEmpleado = mongoose.model('IndicadorPersonalEmpleado', in
 
 
 const normalizeArea = value => String(value ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const agreementActor = actor => ({
+  actorNombre: String(actor?.nombre || actor?.email || 'Sistema').trim().slice(0, 160),
+  actorEmail: String(actor?.email || '').trim().slice(0, 254),
+  actorTipo: ['organizador', 'directivo'].includes(actor?.tipo) ? actor.tipo : 'sistema'
+});
+const agreementHistoryEntry = (accion, estado, actor) => ({
+  accion,
+  estado,
+  ...agreementActor(actor),
+  registradoEn: new Date()
+});
+const mergeAgreementRecords = (existingRecords, incomingRecords, actor) => {
+  if (!Array.isArray(incomingRecords) || incomingRecords.length > 100) {
+    const error = new Error('La lista de acuerdos no es válida.');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const existingById = new Map((existingRecords || []).map(record => [
+    String(record._id),
+    record.toObject ? record.toObject() : record
+  ]));
+  const retainedIds = new Set();
+  const mergedRecords = incomingRecords.map(incoming => {
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      const error = new Error('Hay un acuerdo no válido.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const incomingId = String(incoming._id || incoming.id || '');
+    const previous = incomingId ? existingById.get(incomingId) : null;
+    if (previous) retainedIds.add(incomingId);
+    const estado = incoming.estado ?? previous?.estado ?? 'pendiente';
+    if (!['pendiente', 'en-proceso', 'completado'].includes(estado)) {
+      const error = new Error('El estado de un acuerdo no es válido.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const historial = [...(previous?.historial || [])];
+    if (!previous) {
+      historial.push(agreementHistoryEntry('creado', estado, actor));
+    } else if (previous.estado !== estado) {
+      historial.push(agreementHistoryEntry('estado', estado, actor));
+    }
+    if (previous?.activo === false) {
+      historial.push(agreementHistoryEntry('reactivado', estado, actor));
+    }
+
+    return {
+      ...(previous?._id ? { _id: previous._id } : {}),
+      descripcion: incoming.descripcion,
+      responsable: incoming.responsable || '',
+      fechaCompromiso: incoming.fechaCompromiso || '',
+      estado,
+      activo: true,
+      historial
+    };
+  });
+
+  for (const [id, previous] of existingById) {
+    if (retainedIds.has(id)) continue;
+    if (previous.activo === false) {
+      mergedRecords.push(previous);
+      continue;
+    }
+    mergedRecords.push({
+      ...previous,
+      activo: false,
+      historial: [
+        ...(previous.historial || []),
+        agreementHistoryEntry('archivado', previous.estado, actor)
+      ]
+    });
+  }
+  return mergedRecords;
+};
 const validateSharedAreaObjectiveFields = data => {
   const invalid = (message) => {
     const error = new Error(message);
@@ -396,13 +505,14 @@ class EmpresaModel {
       empresaId,
       status: { $in: ['pendiente', 'en-progreso', 'en_curso'] }
     })
-      .select('titulo fecha hora lugar duracion objetivo coordinador tipoReunion status estado participantes empleadosInvitados departamentos documentos esParaTodos')
+      .select('titulo fecha hora lugar duracion objetivo coordinador tipoReunion status estado participantes empleadosInvitados departamentos documentos imagenesParticipantes esParaTodos')
       .sort({ fecha: 1, hora: 1 })
       .lean();
 
     return meetings.reduce((result, reunion) => {
       const time = new Date(`${reunion.fecha}T${reunion.hora || '00:00'}`);
-      if (Number.isNaN(time.getTime()) || time < now) return result;
+      const status = normalizeMeetingStatus(reunion.status || reunion.estado);
+      if (Number.isNaN(time.getTime()) || (time < now && status !== 'en_curso')) return result;
 
       const invited = (reunion.empleadosInvitados || []).some(id => String(id) === employeeId);
       const isPersonalMeeting = reunion.tipoReunion === 'one-to-one';
@@ -421,7 +531,7 @@ class EmpresaModel {
       result.push({
         ...meeting,
         id: reunion._id,
-        status: normalizeMeetingStatus(reunion.status || reunion.estado),
+        status,
         categoriaEmpleado: category,
         documentos: (meeting.documentos || []).filter(documento => {
           const type = String(documento.tipo || '').toUpperCase();
@@ -429,7 +539,9 @@ class EmpresaModel {
             ['XLS', 'XLSX', 'XLSB'].includes(type)
             && normalizeArea(documento.area) === normalizeArea(employeeProfile.area)
           );
-        })
+        }),
+        imagenesParticipantes: (meeting.imagenesParticipantes || [])
+          .filter(image => String(image.empleadoId) === employeeId)
       });
       return result;
     }, []);
@@ -523,6 +635,89 @@ class EmpresaModel {
       throw error;
     }
     return reunion;
+  }
+
+  static async getEmployeeMeetingForImageUpload(empresaId, employeeProfile, reunionId) {
+    const reunion = await Reunion.findOne({ _id: reunionId, empresaId });
+    if (!reunion) {
+      const error = new Error('No se encontró la reunión seleccionada.');
+      error.statusCode = 404;
+      throw error;
+    }
+    if (normalizeMeetingStatus(reunion.status || reunion.estado) === 'finalizada') {
+      const error = new Error('No se pueden agregar imágenes a una reunión finalizada.');
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const invited = (reunion.empleadosInvitados || [])
+      .some(id => String(id) === String(employeeProfile._id));
+    const employeeArea = normalizeArea(employeeProfile.area);
+    const companyWide = Boolean(reunion.esParaTodos)
+      || (!reunion.departamentos?.length && !reunion.empleadosInvitados?.length
+        && reunion.tipoReunion !== 'one-to-one');
+    const areaParticipates = employeeArea && (reunion.departamentos || [])
+      .some(area => normalizeArea(area) === employeeArea);
+    if (!invited && !companyWide && !areaParticipates) {
+      const error = new Error('Solo puedes agregar imágenes a una reunión donde estés convocado.');
+      error.statusCode = 403;
+      throw error;
+    }
+    return reunion;
+  }
+
+  static async addEmployeeMeetingImages(empresaId, employeeProfile, reunionId, images) {
+    if (!Array.isArray(images) || images.length < 1 || images.length > 4) {
+      const error = new Error('Selecciona de 1 a 4 imágenes.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    await this.getEmployeeMeetingForImageUpload(empresaId, employeeProfile, reunionId);
+    const employeeId = new mongoose.Types.ObjectId(String(employeeProfile._id));
+    const imagesToAdd = images.map(image => ({
+      ...image,
+      _id: new mongoose.Types.ObjectId(),
+      empleadoId: employeeId
+    }));
+    const employeeImageCount = {
+      $size: {
+        $filter: {
+          input: { $ifNull: ['$imagenesParticipantes', []] },
+          as: 'image',
+          cond: { $eq: ['$$image.empleadoId', employeeId] }
+        }
+      }
+    };
+    const updatedMeeting = await Reunion.findOneAndUpdate(
+      {
+        _id: reunionId,
+        empresaId,
+        $expr: {
+          $lte: [
+            { $add: [employeeImageCount, imagesToAdd.length] },
+            4
+          ]
+        }
+      },
+      { $push: { imagenesParticipantes: { $each: imagesToAdd } } },
+      { new: true, runValidators: true }
+    );
+    if (!updatedMeeting) {
+      const currentMeeting = await this.getEmployeeMeetingForImageUpload(
+        empresaId,
+        employeeProfile,
+        reunionId
+      );
+      const currentCount = (currentMeeting.imagenesParticipantes || [])
+        .filter(image => String(image.empleadoId) === String(employeeId)).length;
+      const error = new Error(currentCount + imagesToAdd.length > 4
+        ? 'Solo puedes subir 4 imágenes por reunión.'
+        : 'No se pudieron guardar las imágenes. Inténtalo de nuevo.');
+      error.statusCode = 409;
+      throw error;
+    }
+    return imagesToAdd.map(image => updatedMeeting.imagenesParticipantes.id(image._id));
   }
 
   static async deleteEmployeeMeetingSpreadsheet(empresaId, employeeProfile, reunionId, documentoId) {
@@ -2815,14 +3010,103 @@ class EmpresaModel {
     return reunion;
   }
 
-  static async updateReunion(empresaId, reunionId, data) {
+  static async updateReunion(empresaId, reunionId, data, actor) {
     try {
       const reunion = await this.findReunion(empresaId, reunionId);
       const editableFields = ['titulo', 'fecha', 'hora', 'lugar', 'duracion', 'objetivo', 'coordinador', 'agenda'];
-      const invitationDetailsChanged = editableFields.some(field =>
+      let invitationDetailsChanged = editableFields.some(field =>
         data[field] !== undefined
         && JSON.stringify(data[field]) !== JSON.stringify(reunion[field])
       );
+      if (data.departamentos !== undefined || data.empleadosInvitados !== undefined) {
+        const company = await Empresa.findById(empresaId).select('departamentos directivos');
+        if (!company) {
+          const error = new Error('No se encontró la empresa.');
+          error.statusCode = 404;
+          throw error;
+        }
+
+        if (data.departamentos !== undefined) {
+          if (!Array.isArray(data.departamentos) || data.departamentos.length > 50
+            || data.departamentos.some(area => typeof area !== 'string' || !area.trim())) {
+            const error = new Error('La lista de áreas no es válida.');
+            error.statusCode = 400;
+            throw error;
+          }
+          const knownAreas = new Map((company.departamentos || [])
+            .map(area => [normalizeArea(area), String(area).trim()]));
+          const existingAreas = reunion.departamentos || [];
+          const requestedAreas = [...new Map(data.departamentos
+            .map(area => [normalizeArea(area), String(area).trim()])).values()];
+          const unknownArea = requestedAreas.find(area =>
+            !existingAreas.some(existing => normalizeArea(existing) === normalizeArea(area))
+            && !knownAreas.has(normalizeArea(area))
+          );
+          if (unknownArea) {
+            const error = new Error(`El área "${unknownArea}" no pertenece a esta empresa.`);
+            error.statusCode = 400;
+            throw error;
+          }
+          const existingKeys = new Set(existingAreas.map(normalizeArea));
+          const addedAreas = requestedAreas
+            .filter(area => !existingKeys.has(normalizeArea(area)))
+            .map(area => knownAreas.get(normalizeArea(area)));
+          reunion.departamentos = [...existingAreas, ...addedAreas];
+          invitationDetailsChanged = invitationDetailsChanged || addedAreas.length > 0;
+
+          if (addedAreas.length) {
+            const selectedDirectorIds = new Set((reunion.directivosSeleccionados || []).map(String));
+            const areasToAddDirectors = new Set([
+              ...(selectedDirectorIds.size ? [] : existingAreas),
+              ...addedAreas
+            ].map(normalizeArea));
+            (company.directivos || [])
+              .filter(director => areasToAddDirectors.has(normalizeArea(director.area)))
+              .forEach(director => selectedDirectorIds.add(String(director._id)));
+            reunion.directivosSeleccionados = [...selectedDirectorIds];
+          }
+
+          for (const area of addedAreas) {
+            const hasSchedule = (reunion.cronograma || [])
+              .some(item => normalizeArea(item.area) === normalizeArea(area));
+            if (!hasSchedule) {
+              reunion.cronograma.push({
+                area,
+                tiempo: '00:15',
+                indicadoresCompromiso: [],
+                indicadoresMetas: [],
+                documentos: []
+              });
+            }
+          }
+        }
+
+        if (data.empleadosInvitados !== undefined) {
+          const requestedEmployees = await this.validateInvitedEmployees(
+            empresaId,
+            data.empleadosInvitados
+          );
+          const existingEmployeeIds = new Set((reunion.empleadosInvitados || []).map(String));
+          const addedEmployees = requestedEmployees.filter(id => !existingEmployeeIds.has(String(id)));
+          reunion.empleadosInvitados = [
+            ...(reunion.empleadosInvitados || []),
+            ...addedEmployees
+          ];
+          invitationDetailsChanged = invitationDetailsChanged || addedEmployees.length > 0;
+        }
+      }
+
+      const newConvocationImages = data.convocatoriaImagenesToAdd || [];
+      if (!Array.isArray(newConvocationImages)
+        || reunion.convocatoriaImagenes.length + newConvocationImages.length > 3) {
+        const error = new Error('Una convocatoria puede tener hasta 3 imágenes.');
+        error.statusCode = 400;
+        throw error;
+      }
+      if (newConvocationImages.length) {
+        reunion.convocatoriaImagenes.push(...newConvocationImages);
+        invitationDetailsChanged = true;
+      }
       if (data.fecha !== undefined && data.fecha !== reunion.fecha) {
         if (reunion.recurrenciaSemanal && reunion.recurrenciaActiva) {
           await this.rescheduleWeeklyReunion(empresaId, reunionId, data.fecha);
@@ -2857,13 +3141,180 @@ class EmpresaModel {
       }
       const campos = ['status', 'estado', 'conclusion', 'minuta', 'acuerdos', 'resultadoExitoso', 'tipoReunion', 'convocatoriaEnviada', 'fechaConvocatoria', 'cronograma', 'indicadoresVinculados', 'objetivosDefinidos'];
       campos.forEach(campo => {
-        if (data[campo] !== undefined) reunion[campo] = campo === 'status' || campo === 'estado' ? normalizeMeetingStatus(data[campo], reunion[campo] || 'pendiente') : campo === 'cronograma' ? normalizeCronograma(data[campo]) : campo === 'fechaConvocatoria' ? new Date(data[campo]) : data[campo];
+        if (data[campo] !== undefined) reunion[campo] = campo === 'status' || campo === 'estado'
+          ? normalizeMeetingStatus(data[campo], reunion[campo] || 'pendiente')
+          : campo === 'cronograma'
+            ? normalizeCronograma(data[campo])
+            : campo === 'fechaConvocatoria'
+              ? new Date(data[campo])
+              : campo === 'acuerdos'
+                ? mergeAgreementRecords(reunion.acuerdos, data[campo], actor)
+                : data[campo];
       });
       if (data.status !== undefined || data.estado !== undefined) {
         const status = normalizeMeetingStatus(data.estado ?? data.status ?? reunion.status, 'pendiente'); reunion.status = status; reunion.estado = status;
       }
       await reunion.save(); return reunion;
     } catch (error) { console.error('Error en updateReunion:', error.message); throw error; }
+  }
+
+  static async updateMeetingAttendance(empresaId, reunionId, attendance) {
+    const invalid = message => {
+      const error = new Error(message);
+      error.statusCode = 400;
+      return error;
+    };
+    if (!Array.isArray(attendance) || attendance.length > 500) {
+      throw invalid('La lista de asistencia no es válida.');
+    }
+
+    const ids = new Set();
+    const normalizedAttendance = attendance.map(entry => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw invalid('Hay un registro de asistencia no válido.');
+      }
+      const personaId = typeof entry.personaId === 'string' ? entry.personaId.trim() : '';
+      const nombre = typeof entry.nombre === 'string' ? entry.nombre.trim() : '';
+      const area = typeof entry.area === 'string' ? entry.area.trim() : '';
+      const tipo = entry.tipo;
+      const estatus = entry.estatus;
+      const horaLlegada = typeof entry.horaLlegada === 'string' ? entry.horaLlegada.trim() : '';
+
+      if (!personaId || personaId.length > 160 || !nombre || nombre.length > 160 || area.length > 160) {
+        throw invalid('El nombre o identificador de un asistente no es válido.');
+      }
+      if (ids.has(personaId)) {
+        throw invalid('La lista contiene asistentes duplicados.');
+      }
+      ids.add(personaId);
+      if (!['directivo', 'colaborador', 'participante', 'invitado'].includes(tipo)) {
+        throw invalid('El tipo de asistente no es válido.');
+      }
+      if (!['presente', 'ausente', 'retardo'].includes(estatus)) {
+        throw invalid('El estatus de asistencia no es válido.');
+      }
+      if (horaLlegada && !/^([01]\d|2[0-3]):[0-5]\d$/.test(horaLlegada)) {
+        throw invalid('La hora de llegada debe tener formato HH:MM.');
+      }
+      if (estatus !== 'ausente' && !horaLlegada) {
+        throw invalid('La hora de llegada es obligatoria para personas presentes o con retardo.');
+      }
+      if (estatus === 'ausente' && horaLlegada) {
+        throw invalid('Una persona ausente no puede tener hora de llegada.');
+      }
+      return { personaId, nombre, area, tipo, estatus, horaLlegada };
+    });
+
+    const reunion = await this.findReunion(empresaId, reunionId);
+    reunion.asistencia = normalizedAttendance;
+    await reunion.save();
+    return reunion.asistencia;
+  }
+
+  static getAgreementMeetingScope(meeting, seguimiento) {
+    const seguimientoAreas = [
+      ...(seguimiento?.departamentos || []),
+      ...(seguimiento?.cronograma || []).map(item => item.area)
+    ].filter(Boolean);
+    const areas = seguimientoAreas.length
+      ? seguimientoAreas
+      : [
+        ...(meeting.departamentos || []),
+        ...(meeting.cronograma || []).map(item => item.area)
+      ].filter(Boolean);
+    return {
+      areas: [...new Set(areas)],
+      isCompanyWide: Boolean(meeting.esParaTodos && !seguimientoAreas.length)
+    };
+  }
+
+  static async getAgreementLedger(empresaId, assignedAreas = null) {
+    const meetings = await Reunion.find({ empresaId })
+      .select('titulo fecha departamentos cronograma esParaTodos acuerdos seguimientos')
+      .sort({ fecha: -1, createdAt: -1 })
+      .lean();
+    const allowedAreas = assignedAreas === null
+      ? null
+      : new Set(assignedAreas.map(normalizeArea).filter(Boolean));
+    const entries = [];
+    const addAgreements = (meeting, agreements, seguimiento = null) => {
+      const scope = this.getAgreementMeetingScope(meeting, seguimiento);
+      if (allowedAreas && (scope.isCompanyWide
+        || !scope.areas.some(area => allowedAreas.has(normalizeArea(area))))) return;
+      agreements.forEach(agreement => {
+        entries.push({
+          reunionId: String(meeting._id),
+          seguimientoId: seguimiento ? String(seguimiento._id) : '',
+          acuerdoId: String(agreement._id),
+          reunionTitulo: meeting.titulo,
+          seguimientoTitulo: seguimiento?.titulo || '',
+          fechaReunion: seguimiento?.fecha || meeting.fecha,
+          areas: scope.isCompanyWide ? ['Toda la empresa'] : scope.areas,
+          descripcion: agreement.descripcion,
+          responsable: agreement.responsable || '',
+          fechaCompromiso: agreement.fechaCompromiso || '',
+          estado: agreement.estado || 'pendiente',
+          activo: agreement.activo !== false,
+          historial: agreement.historial || [],
+          actualizadoEn: agreement.updatedAt || agreement.createdAt || null
+        });
+      });
+    };
+
+    meetings.forEach(meeting => {
+      addAgreements(meeting, meeting.acuerdos || []);
+      (meeting.seguimientos || []).forEach(seguimiento =>
+        addAgreements(meeting, seguimiento.acuerdos || [], seguimiento)
+      );
+    });
+    return entries.sort((first, second) =>
+      String(first.fechaCompromiso || '9999-12-31').localeCompare(String(second.fechaCompromiso || '9999-12-31'))
+    );
+  }
+
+  static async updateAgreementStatus(empresaId, reunionId, agreementId, estado, actor, seguimientoId = '', assignedAreas = null) {
+    if (![reunionId, agreementId, ...(seguimientoId ? [seguimientoId] : [])]
+      .every(mongoose.isValidObjectId)) {
+      const error = new Error('El identificador del acuerdo no es válido.');
+      error.statusCode = 400;
+      throw error;
+    }
+    if (!['pendiente', 'en-proceso', 'completado'].includes(estado)) {
+      const error = new Error('El estado del acuerdo no es válido.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const reunion = await this.findReunion(empresaId, reunionId);
+    const seguimiento = seguimientoId ? reunion.seguimientos.id(seguimientoId) : null;
+    if (seguimientoId && !seguimiento) {
+      const error = new Error('No se encontró el seguimiento.');
+      error.statusCode = 404;
+      throw error;
+    }
+    if (assignedAreas !== null) {
+      const allowedAreas = new Set(assignedAreas.map(normalizeArea).filter(Boolean));
+      const scope = this.getAgreementMeetingScope(reunion, seguimiento);
+      if (scope.isCompanyWide
+        || !scope.areas.some(area => allowedAreas.has(normalizeArea(area)))) {
+        const error = new Error('No se encontró el acuerdo en tus áreas asignadas.');
+        error.statusCode = 404;
+        throw error;
+      }
+    }
+
+    const agreement = (seguimiento || reunion).acuerdos.id(agreementId);
+    if (!agreement || agreement.activo === false) {
+      const error = new Error('No se encontró el acuerdo activo.');
+      error.statusCode = 404;
+      throw error;
+    }
+    if (agreement.estado !== estado) {
+      agreement.estado = estado;
+      agreement.historial.push(agreementHistoryEntry('estado', estado, actor));
+      await reunion.save();
+    }
+    return agreement;
   }
 
   static async stopWeeklyReunion(empresaId, reunionId) {
@@ -2977,35 +3428,60 @@ class EmpresaModel {
   }
 
   static async addReunionDocumento(empresaId, reunionId, documento) {
+    const [savedDocument] = await this.addReunionDocumentos(empresaId, reunionId, [documento]);
+    return savedDocument;
+  }
+
+  static async addReunionDocumentos(empresaId, reunionId, documentos) {
+    if (!Array.isArray(documentos) || !documentos.length || documentos.length > 20) {
+      const error = new Error('Selecciona de 1 a 20 documentos.');
+      error.statusCode = 400;
+      throw error;
+    }
     const reunion = await this.findReunion(empresaId, reunionId);
     if (normalizeMeetingStatus(reunion.status || reunion.estado) === 'finalizada') { const e = new Error('No se puede cargar documentación a una reunión finalizada.'); e.statusCode = 409; throw e; }
-    if (documento.esPresentacionPrincipal) {
-      if (String(documento.tipo || '').toUpperCase() !== 'PDF') {
-        const error = new Error('La presentación inicial debe ser un archivo PDF.');
-        error.statusCode = 400;
-        throw error;
-      }
-      if (reunion.documentos.some(item => item.esPresentacionPrincipal)) {
-        const error = new Error('Esta reunión ya tiene una presentación inicial. Elimínala antes de cargar otra.');
-        error.statusCode = 409;
-        throw error;
-      }
-      documento.area = 'Presentación';
-    } else {
-      const areaParticipates = (reunion.departamentos || [])
-        .some(area => normalizeArea(area) === normalizeArea(documento.area));
-      if (!areaParticipates && !reunion.esParaTodos) { const e = new Error(`El área "${documento.area}" no participa en esta reunión. Selecciona una de las áreas asignadas en el cronograma.`); e.statusCode = 400; throw e; }
+    const principalDocuments = documentos.filter(documento => documento.esPresentacionPrincipal);
+    if (principalDocuments.length > 1
+      || (principalDocuments.length && reunion.documentos.some(item => item.esPresentacionPrincipal))) {
+      const error = new Error('Esta reunión ya tiene una presentación inicial. Elimínala antes de cargar otra.');
+      error.statusCode = 409;
+      throw error;
     }
-    reunion.documentos.push(documento);
-    if (!documento.esPresentacionPrincipal) {
-      let cronogramaArea = (reunion.cronograma || []).find(item => normalizeArea(item.area) === normalizeArea(documento.area));
-      if (!cronogramaArea && reunion.esParaTodos) {
-        reunion.cronograma.push({ area: documento.area });
-        cronogramaArea = reunion.cronograma[reunion.cronograma.length - 1];
+    for (const documento of documentos) {
+      if (documento.esPresentacionPrincipal) {
+        if (String(documento.tipo || '').toUpperCase() !== 'PDF') {
+          const error = new Error('La presentación inicial debe ser un archivo PDF.');
+          error.statusCode = 400;
+          throw error;
+        }
+        documento.area = 'Presentación';
+      } else {
+        const areaParticipates = (reunion.departamentos || [])
+          .some(area => normalizeArea(area) === normalizeArea(documento.area));
+        if (!areaParticipates && !reunion.esParaTodos) {
+          const error = new Error(`El área "${documento.area}" no participa en esta reunión. Selecciona una de las áreas asignadas en el cronograma.`);
+          error.statusCode = 400;
+          throw error;
+        }
       }
-      if (cronogramaArea && !cronogramaArea.documentos.includes(documento.nombreArchivo)) cronogramaArea.documentos.push(documento.nombreArchivo);
     }
-    await reunion.save(); return reunion.documentos[reunion.documentos.length - 1];
+    const addedDocuments = documentos.map(documento => reunion.documentos.create(documento));
+    reunion.documentos.push(...addedDocuments);
+    for (const documento of addedDocuments) {
+      if (!documento.esPresentacionPrincipal) {
+        let cronogramaArea = (reunion.cronograma || [])
+          .find(item => normalizeArea(item.area) === normalizeArea(documento.area));
+        if (!cronogramaArea && reunion.esParaTodos) {
+          reunion.cronograma.push({ area: documento.area });
+          cronogramaArea = reunion.cronograma[reunion.cronograma.length - 1];
+        }
+        if (cronogramaArea && !cronogramaArea.documentos.includes(documento.nombreArchivo)) {
+          cronogramaArea.documentos.push(documento.nombreArchivo);
+        }
+      }
+    }
+    await reunion.save();
+    return addedDocuments.map(document => reunion.documentos.id(document._id));
   }
 
   static async updatePresentationAreaRanges(empresaId, reunionId, documentoId, ranges) {
@@ -3058,8 +3534,14 @@ class EmpresaModel {
       throw e;
     }
     const deleted = documento.toObject(); reunion.documentos.pull(documentoId);
+    const sameNamedDocumentRemains = reunion.documentos.some(item =>
+      normalizeArea(item.area) === normalizeArea(deleted.area)
+        && item.nombreArchivo === deleted.nombreArchivo
+    );
     const area = reunion.cronograma.find(item => normalizeArea(item.area) === normalizeArea(deleted.area));
-    if (area) area.documentos = area.documentos.filter(name => name !== deleted.nombreArchivo);
+    if (area && !sameNamedDocumentRemains) {
+      area.documentos = area.documentos.filter(name => name !== deleted.nombreArchivo);
+    }
     await reunion.save(); return deleted;
   }
 
@@ -3084,7 +3566,7 @@ class EmpresaModel {
 
   static async deleteReunion(empresaId, reunionId) {
     const reunion = await Reunion.findOne({ _id: reunionId, empresaId })
-      .select('documentos seguimientos.documentos convocatoriaImagenes');
+      .select('documentos seguimientos.documentos convocatoriaImagenes imagenesParticipantes');
     if (!reunion) {
       const error = new Error('Reunión no encontrada.');
       error.statusCode = 404;
@@ -3097,7 +3579,8 @@ class EmpresaModel {
       documentos: [...new Set([
         ...(reunion.documentos || []),
         ...(reunion.seguimientos || []).flatMap(item => item.documentos || []),
-        ...(reunion.convocatoriaImagenes || [])
+        ...(reunion.convocatoriaImagenes || []),
+        ...(reunion.imagenesParticipantes || [])
       ].map(documento => documento.url).filter(Boolean))]
     };
   }
@@ -3119,7 +3602,7 @@ class EmpresaModel {
     await reunion.save(); return reunion.seguimientos[reunion.seguimientos.length - 1];
   }
 
-  static async updateSeguimiento(empresaId, reunionId, seguimientoId, data) {
+  static async updateSeguimiento(empresaId, reunionId, seguimientoId, data, actor) {
     const reunion = await this.findReunion(empresaId, reunionId);
     const seguimiento = reunion.seguimientos.id(seguimientoId);
     if (!seguimiento) {
@@ -3129,7 +3612,15 @@ class EmpresaModel {
     }
     if (data.documentos !== undefined) data = { ...data, documentos: this.resolveFollowupDocuments(reunion, data.documentos) };
     const campos = ['status', 'estado', 'conclusion', 'minuta', 'acuerdos', 'resultadoExitoso', 'tipoReunion', 'cronograma', 'documentos', 'indicadoresVinculados'];
-    campos.forEach(campo => { if (data[campo] !== undefined) seguimiento[campo] = campo === 'status' || campo === 'estado' ? normalizeMeetingStatus(data[campo], seguimiento[campo] || 'pendiente') : campo === 'cronograma' ? normalizeCronograma(data[campo]) : data[campo]; });
+    campos.forEach(campo => {
+      if (data[campo] !== undefined) seguimiento[campo] = campo === 'status' || campo === 'estado'
+        ? normalizeMeetingStatus(data[campo], seguimiento[campo] || 'pendiente')
+        : campo === 'cronograma'
+          ? normalizeCronograma(data[campo])
+          : campo === 'acuerdos'
+            ? mergeAgreementRecords(seguimiento.acuerdos, data[campo], actor)
+            : data[campo];
+    });
     if (data.status !== undefined || data.estado !== undefined) { const status = normalizeMeetingStatus(data.estado ?? data.status ?? seguimiento.status, 'pendiente'); seguimiento.status = status; seguimiento.estado = status; }
     await reunion.save(); return seguimiento;
   }

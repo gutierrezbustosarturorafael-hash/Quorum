@@ -30,6 +30,22 @@ describe('cookie session API', () => {
     expect(options.credentials).toBe('include');
     expect(options.body.get('archivo')).toBe(file);
   });
+  it('uploads multiple employee spreadsheets in one request', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    const files = [new File(['one'], 'enero.xlsx'), new File(['two'], 'febrero.xlsx')];
+    await ApiService.uploadEmployeeMeetingSpreadsheet('meeting-id', files);
+    expect(fetch.mock.calls[0][1].body.getAll('archivo')).toEqual(files);
+  });
+  it('uploads invitee meeting images as multipart with the employee session', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    const images = [new File(['one'], 'evidence.png', { type: 'image/png' })];
+    await ApiService.uploadEmployeeMeetingImages('meeting-id', images);
+    expect(fetch.mock.calls[0][0]).toContain('/employee/meetings/meeting-id/images');
+    expect(fetch.mock.calls[0][1].credentials).toBe('include');
+    expect(fetch.mock.calls[0][1].body.getAll('imagenes')).toEqual(images);
+  });
   it('sends meeting images as multipart without overriding the browser boundary', async () => {
     const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
     vi.stubGlobal('fetch', fetch);
@@ -41,6 +57,18 @@ describe('cookie session API', () => {
     expect(options.body.getAll('imagenes')).toEqual([image]);
     expect(Object.keys(options.headers).map(key => key.toLowerCase())).not.toContain('content-type');
   });
+  it('updates a meeting with added invitation images as multipart', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    const image = new File(['image'], 'additional.png', { type: 'image/png' });
+    const data = { titulo: 'Revisión', departamentos: ['Ventas'], empleadosInvitados: ['employee-id'] };
+    await ApiService.updateReunion('meeting-id', data, [image]);
+    const [url, options] = fetch.mock.calls[0];
+    expect(url).toContain('/reuniones/meeting-id/con-imagenes');
+    expect(options.method).toBe('PUT');
+    expect(options.body.get('meetingData')).toBe(JSON.stringify(data));
+    expect(options.body.getAll('imagenes')).toEqual([image]);
+  });
   it('updates the date anchoring an active weekly meeting series', async () => {
     const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
     vi.stubGlobal('fetch', fetch);
@@ -48,6 +76,46 @@ describe('cookie session API', () => {
     expect(fetch.mock.calls[0][0]).toContain('/reuniones/meeting-id/repeticion/fecha');
     expect(fetch.mock.calls[0][1].method).toBe('PUT');
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ fecha: '2027-01-03' });
+  });
+  it('saves meeting attendance through the authenticated meeting API', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    const asistencia = [{
+      personaId: 'colaborador:employee-id',
+      nombre: 'Persona',
+      area: 'Ventas',
+      tipo: 'colaborador',
+      estatus: 'presente',
+      horaLlegada: '09:05'
+    }];
+    await ApiService.updateMeetingAttendance('meeting-id', asistencia);
+    expect(fetch.mock.calls[0][0]).toContain('/reuniones/meeting-id/asistencia');
+    expect(fetch.mock.calls[0][1].method).toBe('PUT');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ asistencia });
+    expect(fetch.mock.calls[0][1].credentials).toBe('include');
+  });
+  it('uses the role-scoped agreement ledger endpoints for organizer and director actions', async () => {
+    const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
+    vi.stubGlobal('fetch', fetch);
+    const agreement = {
+      reunionId: 'meeting-id',
+      acuerdoId: 'agreement-id',
+      seguimientoId: 'follow-up-id'
+    };
+    await ApiService.getCompanyAgreementLedger();
+    await ApiService.updateCompanyAgreementStatus(agreement, 'en-proceso');
+    await ApiService.getEmployeeAgreementLedger();
+    await ApiService.updateEmployeeAgreementStatus(agreement, 'completado');
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('/reuniones/acuerdos'),
+      expect.stringContaining('/reuniones/meeting-id/seguimientos/follow-up-id/acuerdos/agreement-id'),
+      expect.stringContaining('/employee/agreements'),
+      expect.stringContaining('/employee/agreements/meeting-id/agreement-id')
+    ]);
+    expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual({
+      estado: 'completado',
+      seguimientoId: 'follow-up-id'
+    });
   });
   it('resends a meeting invitation through the authenticated API', async () => {
     const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));

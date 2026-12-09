@@ -6,7 +6,14 @@ const { uploadsRoot } = require('../config/uploads');
 const isReferenced = async url => {
   const meeting = mongoose.model('Reunion');
   const company = mongoose.model('Empresa');
-  return Boolean(await meeting.exists({ $or: [{ 'documentos.url': url }, { 'seguimientos.documentos.url': url }] })
+  return Boolean(await meeting.exists({
+    $or: [
+      { 'documentos.url': url },
+      { 'seguimientos.documentos.url': url },
+      { 'convocatoriaImagenes.url': url },
+      { 'imagenesParticipantes.url': url }
+    ]
+  })
     || await company.exists({ 'planEstrategico.url': url }));
 };
 

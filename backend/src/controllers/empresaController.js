@@ -52,6 +52,12 @@ const normalizeArea = value => String(value || '').trim().toLowerCase()
   .normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '');
 
+const getAgreementActor = req => ({
+  nombre: req.employeeProfile?.nombre || req.user?.nombre || req.user?.email || 'Organizador',
+  email: req.employeeProfile?.email || req.user?.email || '',
+  tipo: req.employeeProfile ? 'directivo' : 'organizador'
+});
+
 const sendMeetingInvitation = async (empresaId, reunion) => {
   try {
     const companyData = await EmpresaModel.getEmpresaCompleta(empresaId);
@@ -137,6 +143,8 @@ const protectMeetingDocuments = (reunion, empresaId, sid) => {
   return {
     ...plainMeeting,
     documentos: (plainMeeting.documentos || []).map(documento => protectDocument(documento, empresaId, sid)),
+    imagenesParticipantes: (plainMeeting.imagenesParticipantes || [])
+      .map(image => protectDocument(image, empresaId, sid)),
     convocatoriaImagenes: (plainMeeting.convocatoriaImagenes || []).map(image => ({
       _id: image._id,
       nombreArchivo: image.nombreArchivo,
@@ -789,7 +797,9 @@ class EmpresaController {
           organigrama: profileComplete ? await EmpresaModel.getCompanyOrganizationChart(req.user.empresaId) : [],
           reuniones: meetings.map(meeting => ({
             ...meeting,
-            documentos: (meeting.documentos || []).map(documento => protectDocument(documento, req.user.empresaId, req.user.sid))
+            documentos: (meeting.documentos || []).map(documento => protectDocument(documento, req.user.empresaId, req.user.sid)),
+            imagenesParticipantes: (meeting.imagenesParticipantes || [])
+              .map(image => protectDocument(image, req.user.empresaId, req.user.sid))
           })),
           reunionesPersonales,
           indicadoresPersonales,
@@ -1516,7 +1526,7 @@ class EmpresaController {
         resultadoExitoso,
         conclusion: conclusion || '',
         minuta: minuta || ''
-      });
+      }, getAgreementActor(req));
 
       res.json({ success: true, data: result });
     } catch (error) {
@@ -1526,29 +1536,78 @@ class EmpresaController {
   }
 
   static async updateReunion(req, res) {
+    const storedImagePaths = [];
     try {
       const empresaId = req.user.empresaId;
       const { id } = req.params;
       const currentMeeting = await EmpresaModel.findReunion(empresaId, id);
+      const uploadedImages = req.files || [];
+      if (currentMeeting.convocatoriaImagenes.length + uploadedImages.length > 3) {
+        return res.status(400).json({
+          success: false,
+          message: 'Una convocatoria puede tener hasta 3 imágenes en total.'
+        });
+      }
+
+      const imageFormats = await Promise.all(uploadedImages.map(validateConvocationImage));
+      const newImages = [];
+      if (uploadedImages.length) {
+        const directory = path.resolve(uploadsRoot, 'reuniones', String(currentMeeting._id));
+        await fs.promises.mkdir(directory, { recursive: true });
+        for (let index = 0; index < uploadedImages.length; index += 1) {
+          const file = uploadedImages[index];
+          const format = imageFormats[index];
+          const imageId = crypto.randomBytes(16).toString('hex');
+          const filename = `${imageId}${format.extension}`;
+          const destination = path.join(directory, filename);
+          await moveUploadedFile(file, destination);
+          storedImagePaths.push(destination);
+          const originalName = String(file.originalname || `imagen${format.extension}`)
+            .split(/[\\/]/)
+            .pop()
+            .replace(/[\u0000-\u001f\u007f]/g, '')
+            .slice(0, 120) || `imagen${format.extension}`;
+          newImages.push({
+            nombreArchivo: originalName,
+            contentType: format.contentType,
+            url: `/uploads/reuniones/${currentMeeting._id}/${filename}`,
+            cid: `${imageId}@quorum.local`
+          });
+        }
+      }
+
+      const updateData = { ...req.body };
+      delete updateData.convocatoriaImagenesToAdd;
+      if (newImages.length) updateData.convocatoriaImagenesToAdd = newImages;
+      const result = await EmpresaModel.updateReunion(empresaId, id, updateData, getAgreementActor(req));
+      storedImagePaths.length = 0;
       const invitationFields = ['titulo', 'fecha', 'hora', 'lugar', 'duracion', 'objetivo', 'coordinador', 'agenda'];
-      const invitationDetailsChanged = invitationFields.some(field =>
-        req.body[field] !== undefined
-        && JSON.stringify(req.body[field]) !== JSON.stringify(currentMeeting[field])
-      );
-      const result = await EmpresaModel.updateReunion(empresaId, id, req.body);
+      const invitationDetailsChanged = uploadedImages.length > 0
+        || invitationFields.some(field =>
+          req.body[field] !== undefined
+          && JSON.stringify(req.body[field]) !== JSON.stringify(currentMeeting[field])
+        )
+        || JSON.stringify((result.departamentos || []).map(String).sort())
+          !== JSON.stringify((currentMeeting.departamentos || []).map(String).sort())
+        || JSON.stringify((result.empleadosInvitados || []).map(String).sort())
+          !== JSON.stringify((currentMeeting.empleadosInvitados || []).map(String).sort());
       if (!invitationDetailsChanged) {
-        return res.json({ success: true, data: result });
+        return res.json({
+          success: true,
+          data: protectMeetingDocuments(result, empresaId, req.user.sid)
+        });
       }
       const invitation = await sendMeetingInvitation(empresaId, result);
       result.convocatoriaEnviada = invitation.success;
       if (invitation.success) result.fechaConvocatoria = new Date();
       res.json({
         success: true,
-        data: result,
+        data: protectMeetingDocuments(result, empresaId, req.user.sid),
         convocatoriaEnviada: invitation.success,
         convocatoriaMensaje: invitation.message
       });
     } catch (error) {
+      await Promise.all(storedImagePaths.map(filePath => removeStoredFile(filePath)));
       console.error('Update reunion error:', error.message);
       res.status(error.statusCode || 500).json({
         success: false,
@@ -1574,21 +1633,113 @@ class EmpresaController {
       res.json({ success: true, data: result });
     } catch (error) {
       console.error('Update minuta error:', error.message);
-      res.status(500).json({ success: false, message: 'Error al actualizar minuta' });
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'Error al actualizar minuta'
+      });
+    }
+  }
+
+  static async updateMeetingAttendance(req, res) {
+    try {
+      const attendance = await EmpresaModel.updateMeetingAttendance(
+        req.user.empresaId,
+        req.params.id,
+        req.body.asistencia
+      );
+      res.json({ success: true, data: { asistencia: attendance } });
+    } catch (error) {
+      console.error('Update meeting attendance error:', error.message);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo guardar la lista de asistencia.'
+      });
+    }
+  }
+
+  static async getCompanyAgreementLedger(req, res) {
+    try {
+      const acuerdos = await EmpresaModel.getAgreementLedger(req.user.empresaId);
+      res.json({ success: true, data: { acuerdos } });
+    } catch (error) {
+      logRequestError('Get agreement ledger error', req, error);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo cargar la bitácora de acuerdos.',
+        requestId: req.requestId
+      });
+    }
+  }
+
+  static async updateCompanyAgreementStatus(req, res) {
+    try {
+      const acuerdo = await EmpresaModel.updateAgreementStatus(
+        req.user.empresaId,
+        req.params.id,
+        req.params.agreementId,
+        req.body.estado,
+        getAgreementActor(req),
+        req.params.followUpId || ''
+      );
+      res.json({ success: true, data: { acuerdo } });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo actualizar el estado del acuerdo.'
+      });
+    }
+  }
+
+  static async getEmployeeAgreementLedger(req, res) {
+    try {
+      const acuerdos = await EmpresaModel.getAgreementLedger(
+        req.user.empresaId,
+        req.agreementAreas
+      );
+      res.json({ success: true, data: { acuerdos } });
+    } catch (error) {
+      logRequestError('Get employee agreement ledger error', req, error);
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo cargar la bitácora de tus áreas.',
+        requestId: req.requestId
+      });
+    }
+  }
+
+  static async updateEmployeeAgreementStatus(req, res) {
+    try {
+      const acuerdo = await EmpresaModel.updateAgreementStatus(
+        req.user.empresaId,
+        req.params.meetingId,
+        req.params.agreementId,
+        req.body.estado,
+        getAgreementActor(req),
+        req.body.seguimientoId || '',
+        req.agreementAreas
+      );
+      res.json({ success: true, data: { acuerdo } });
+    } catch (error) {
+      res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode ? error.message : 'No se pudo actualizar el estado del acuerdo.'
+      });
     }
   }
 
   static async uploadEmployeeMeetingSpreadsheet(req, res) {
     let savedFilePath = '';
+    const savedFilePaths = [];
     try {
       if (!mongoose.isValidObjectId(req.params.id)) {
         return res.status(400).json({ success: false, message: 'El identificador de la reunión no es válido.' });
       }
-      if (!req.file) {
-        return res.status(400).json({ success: false, message: 'Selecciona un archivo Excel (.xlsx, .xls o .xlsb).' });
+      const files = req.files || (req.file ? [req.file] : []);
+      if (!files.length) {
+        return res.status(400).json({ success: false, message: 'Selecciona uno o más archivos Excel (.xlsx, .xls o .xlsb).' });
       }
-      const extension = path.extname(req.file.originalname).toLowerCase();
-      if (!['.xlsx', '.xls', '.xlsb'].includes(extension)) {
+      const extensions = files.map(file => path.extname(file.originalname).toLowerCase());
+      if (extensions.some(extension => !['.xlsx', '.xls', '.xlsb'].includes(extension))) {
         return res.status(400).json({ success: false, message: 'Solo puedes subir hojas de cálculo Excel (.xlsx, .xls o .xlsb).' });
       }
       const profile = await EmpresaModel.getEmpleadoProfile(req.user.empresaId, req.user.employeeId);
@@ -1602,30 +1753,43 @@ class EmpresaController {
       );
       const directory = path.join(uploadsRoot, 'reuniones', String(reunion._id));
       await fs.promises.mkdir(directory, { recursive: true });
-      const safeName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${extension}`;
-      savedFilePath = path.join(directory, safeName);
-      await moveUploadedFile(req.file, savedFilePath);
+      const documentsToAdd = [];
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
+        const extension = extensions[index];
+        const safeName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${extension}`;
+        savedFilePath = path.join(directory, safeName);
+        await moveUploadedFile(file, savedFilePath);
+        savedFilePaths.push(savedFilePath);
+        documentsToAdd.push({
+          area: profile.area,
+          nombreArchivo: file.originalname,
+          tipo: extension.slice(1).toUpperCase(),
+          url: `/uploads/reuniones/${reunion._id}/${safeName}`,
+          origen: 'empleado',
+          empleadoId: profile._id,
+          nombreCargador: profile.nombre || profile.email,
+          fechaSubida: new Date()
+        });
+        savedFilePath = '';
+      }
 
-      const documento = await EmpresaModel.addReunionDocumento(req.user.empresaId, reunion._id, {
-        area: profile.area,
-        nombreArchivo: req.file.originalname,
-        tipo: extension.slice(1).toUpperCase(),
-        url: `/uploads/reuniones/${reunion._id}/${safeName}`,
-        origen: 'empleado',
-        empleadoId: profile._id,
-        nombreCargador: profile.nombre || profile.email,
-        fechaSubida: new Date()
-      });
-      savedFilePath = '';
+      const documentos = await EmpresaModel.addReunionDocumentos(
+        req.user.empresaId,
+        reunion._id,
+        documentsToAdd
+      );
+      savedFilePaths.length = 0;
       res.status(201).json({
         success: true,
-        data: protectDocument(documento, req.user.empresaId, req.user.sid),
-        message: 'El Excel se agregó a los documentos de tu área para esta reunión.'
+        data: documentos.map(documento => protectDocument(documento, req.user.empresaId, req.user.sid)),
+        message: `${documentos.length} archivo(s) Excel se agregaron a los documentos de tu área para esta reunión.`
       });
     } catch (error) {
-      if (savedFilePath) {
+      if (savedFilePath) savedFilePaths.push(savedFilePath);
+      if (savedFilePaths.length) {
         try {
-          await removeStoredFile(savedFilePath);
+          await Promise.all(savedFilePaths.map(filePath => removeStoredFile(filePath)));
         } catch (cleanupError) {
           if (cleanupError.code !== 'ENOENT') {
             console.error('Employee spreadsheet cleanup error:', cleanupError.message);
@@ -1638,6 +1802,75 @@ class EmpresaController {
         message: error.statusCode
           ? error.message
           : 'No se pudo guardar el Excel. Verifica que la reunión siga disponible e inténtalo de nuevo.'
+      });
+    }
+  }
+
+  static async uploadEmployeeMeetingImages(req, res) {
+    const savedFilePaths = [];
+    try {
+      if (!mongoose.isValidObjectId(req.params.id)) {
+        return res.status(400).json({ success: false, message: 'El identificador de la reunión no es válido.' });
+      }
+      const files = req.files || [];
+      if (!files.length || files.length > 4) {
+        return res.status(400).json({ success: false, message: 'Selecciona de 1 a 4 imágenes.' });
+      }
+      const profile = await EmpresaModel.getEmpleadoProfile(req.user.empresaId, req.user.employeeId);
+      if (!profile || String(profile.empresaId) !== String(req.user.empresaId)) {
+        return res.status(403).json({ success: false, message: 'No se encontró tu cuenta de colaborador. Inicia sesión de nuevo.' });
+      }
+      const formats = await Promise.all(files.map(validateConvocationImage));
+      const meeting = await EmpresaModel.getEmployeeMeetingForImageUpload(
+        req.user.empresaId,
+        profile,
+        req.params.id
+      );
+      const directory = path.join(uploadsRoot, 'reuniones', String(meeting._id));
+      await fs.promises.mkdir(directory, { recursive: true });
+      const imagesToAdd = [];
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
+        const format = formats[index];
+        const imageId = crypto.randomBytes(16).toString('hex');
+        const filename = `${imageId}${format.extension}`;
+        const destination = path.join(directory, filename);
+        await moveUploadedFile(file, destination);
+        savedFilePaths.push(destination);
+        const originalName = String(file.originalname || `imagen${format.extension}`)
+          .split(/[\\/]/)
+          .pop()
+          .replace(/[\u0000-\u001f\u007f]/g, '')
+          .slice(0, 120) || `imagen${format.extension}`;
+        imagesToAdd.push({
+          empleadoId: profile._id,
+          nombreCargador: profile.nombre || profile.email,
+          nombreArchivo: originalName,
+          contentType: format.contentType,
+          url: `/uploads/reuniones/${meeting._id}/${filename}`,
+          fechaSubida: new Date()
+        });
+      }
+      const images = await EmpresaModel.addEmployeeMeetingImages(
+        req.user.empresaId,
+        profile,
+        meeting._id,
+        imagesToAdd
+      );
+      savedFilePaths.length = 0;
+      return res.status(201).json({
+        success: true,
+        data: images.map(image => protectDocument(image, req.user.empresaId, req.user.sid)),
+        message: `${images.length} imagen(es) agregada(s) a la reunión.`
+      });
+    } catch (error) {
+      await Promise.all(savedFilePaths.map(filePath => removeStoredFile(filePath)));
+      console.error('Upload employee meeting images error:', error);
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.statusCode
+          ? error.message
+          : 'No se pudieron guardar las imágenes. Verifica que la reunión siga disponible e inténtalo de nuevo.'
       });
     }
   }
@@ -1716,6 +1949,7 @@ class EmpresaController {
 
   static async uploadReunionDocumento(req, res) {
     let pendingFilePath = '';
+    const storedFilePaths = [];
     try {
       const empresaId = req.user.empresaId;
       const { id } = req.params;
@@ -1744,6 +1978,7 @@ class EmpresaController {
         const filePath = path.join(directory, safeName);
         pendingFilePath = filePath;
         await moveUploadedFile(files[0], filePath);
+        storedFilePaths.push(filePath);
         const documento = await EmpresaModel.addReunionDocumento(empresaId, id, {
           area: 'Presentación',
           nombreArchivo: files[0].originalname,
@@ -1752,6 +1987,7 @@ class EmpresaController {
           esPresentacionPrincipal: true,
           fechaSubida: new Date()
         });
+        storedFilePaths.length = 0;
         pendingFilePath = '';
         return res.status(201).json({
           success: true,
@@ -1774,7 +2010,8 @@ class EmpresaController {
           .replace(/[^a-zA-Z0-9._-]/g, '_')}`;
         pendingFilePath = path.join(directory, safeName);
         await moveUploadedFile(file, pendingFilePath);
-        const documento = await EmpresaModel.addReunionDocumento(empresaId, id, {
+        storedFilePaths.push(pendingFilePath);
+        documentos.push({
           area,
           nombreArchivo: file.originalname,
           tipo: extension.slice(1).toUpperCase(),
@@ -1782,18 +2019,17 @@ class EmpresaController {
           fechaSubida: new Date()
         });
         pendingFilePath = '';
-        documentos.push(protectDocument(documento, empresaId, req.user.sid));
       }
 
-      res.status(201).json({ success: true, data: documentos });
+      const savedDocuments = await EmpresaModel.addReunionDocumentos(empresaId, id, documentos);
+      storedFilePaths.length = 0;
+      res.status(201).json({
+        success: true,
+        data: savedDocuments.map(documento => protectDocument(documento, empresaId, req.user.sid))
+      });
     } catch (error) {
-      if (pendingFilePath) {
-        await removeStoredFile(pendingFilePath).catch(cleanupError => {
-          if (cleanupError.code !== 'ENOENT') {
-            console.error('Meeting document cleanup error:', cleanupError.message);
-          }
-        });
-      }
+      if (pendingFilePath) storedFilePaths.push(pendingFilePath);
+      await Promise.all(storedFilePaths.map(filePath => removeStoredFile(filePath)));
       console.error('Upload reunion document error:', error.message);
       res.status(error.statusCode || 500).json({
         success: false,
@@ -2073,7 +2309,7 @@ class EmpresaController {
       const { reunionId, id } = req.params;
       const data = req.body;
 
-      const result = await EmpresaModel.updateSeguimiento(empresaId, reunionId, id, data);
+      const result = await EmpresaModel.updateSeguimiento(empresaId, reunionId, id, data, getAgreementActor(req));
       res.json({ success: true, data: result });
     } catch (error) {
       console.error('Update seguimiento error:', error.message);

@@ -19,7 +19,15 @@ module.exports = async (req, res, next) => {
     let ownsFile = false;
     const meetingPath = access.filePath.match(/^\/uploads\/reuniones\/([a-f0-9]{24})\/[^/\\?#]+$/i);
     const planPath = access.filePath.match(/^\/uploads\/planes\/([a-f0-9]{24})\/[^/\\?#]+$/i);
-    if (meetingPath) ownsFile = Boolean(await mongoose.model('Reunion').exists({ _id: meetingPath[1], empresaId: payload.empresaId, $or: [{ 'documentos.url': access.filePath }, { 'seguimientos.documentos.url': access.filePath }] }));
+    if (meetingPath) ownsFile = Boolean(await mongoose.model('Reunion').exists({
+      _id: meetingPath[1],
+      empresaId: payload.empresaId,
+      $or: [
+        { 'documentos.url': access.filePath },
+        { 'seguimientos.documentos.url': access.filePath },
+        { 'imagenesParticipantes.url': access.filePath }
+      ]
+    }));
     if (planPath && record.role === 'company' && planPath[1] === String(payload.empresaId)) ownsFile = Boolean(await mongoose.model('Empresa').exists({ _id: payload.empresaId, 'planEstrategico.url': access.filePath }));
     if (!ownsFile) return res.sendStatus(403);
     if (record.role === 'employee') {
@@ -27,7 +35,10 @@ module.exports = async (req, res, next) => {
       const profile = await Model.getEmpleadoProfile(payload.empresaId, payload.employeeId);
       if (!profile || Model.getMissingEmployeeProfileFields(profile).length) return res.sendStatus(403);
       const meetings = await Model.getEmployeeMeetings(payload.empresaId, profile);
-      if (!meetings.some(meeting => (meeting.documentos || []).some(document => document.url === access.filePath))) return res.sendStatus(403);
+      if (!meetings.some(meeting => (
+        (meeting.documentos || []).some(document => document.url === access.filePath)
+        || (meeting.imagenesParticipantes || []).some(image => image.url === access.filePath)
+      ))) return res.sendStatus(403);
     }
     next();
   } catch (error) {

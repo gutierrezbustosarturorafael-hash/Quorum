@@ -9,7 +9,7 @@ test('multipart uploads enforce limits, reject unsupported files and clean only 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'quorum-upload-test-'));
   process.env.UPLOADS_DIR = root;
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const { createUpload, withUploadedFileCleanup, moveUploadedFile } = require('../src/utils/uploadFiles');
+  const { createUpload, withUploadedFileCleanup, moveUploadedFile, cleanupUploadedFiles } = require('../src/utils/uploadFiles');
   const upload = require('../src/middleware/meetingUpload').single('archivo');
   const submit = (middleware, name, mime, content) => new Promise((resolve, reject) => {
     const boundary = 'quorum-test-boundary';
@@ -18,6 +18,20 @@ test('multipart uploads enforce limits, reject unsupported files and clean only 
     req.headers = { 'content-type': 'multipart/form-data; boundary=' + boundary, 'content-length': String(body.length) };
     req.method = 'POST';
     middleware(req, {}, error => error ? reject(error) : resolve(req));
+  });
+  const submitImages = files => new Promise((resolve, reject) => {
+    const boundary = 'quorum-image-test-boundary';
+    const segments = files.flatMap(file => [
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="imagenes"; filename="${file.name}"\r\nContent-Type: ${file.mime}\r\n\r\n`),
+      Buffer.from(file.content),
+      Buffer.from('\r\n')
+    ]);
+    segments.push(Buffer.from(`--${boundary}--\r\n`));
+    const body = Buffer.concat(segments);
+    const req = Readable.from([body]);
+    req.headers = { 'content-type': 'multipart/form-data; boundary=' + boundary, 'content-length': String(body.length) };
+    req.method = 'POST';
+    require('../src/middleware/employeeMeetingImageUpload')(req, {}, error => error ? reject(error) : resolve(req));
   });
   await assert.rejects(submit(upload, 'unsafe.exe', 'application/octet-stream', 'dummy'));
   await assert.rejects(submit(createUpload({ limits: { fileSize: 16 } }).single('archivo'), 'large.pdf', 'application/pdf', 'x'.repeat(32)), { code: 'LIMIT_FILE_SIZE' });
@@ -32,4 +46,19 @@ test('multipart uploads enforce limits, reject unsupported files and clean only 
   const destination = path.join(root, 'saved.pdf');
   await withUploadedFileCleanup(async current => moveUploadedFile(current.file, destination))(success, {}, error => assert.fail(error.message));
   assert.equal(await fs.readFile(destination, 'utf8'), 'dummy-pdf');
+  const fourImages = await submitImages(Array.from({ length: 4 }, (_, index) => ({
+    name: `evidence-${index}.png`,
+    mime: 'image/png',
+    content: 'image'
+  })));
+  assert.equal(fourImages.files.length, 4);
+  await cleanupUploadedFiles(fourImages);
+  await assert.rejects(
+    submitImages(Array.from({ length: 5 }, (_, index) => ({
+      name: `evidence-${index}.png`,
+      mime: 'image/png',
+      content: 'image'
+    }))),
+    error => error.code === 'LIMIT_FILE_COUNT' && error.statusCode === 400
+  );
 });

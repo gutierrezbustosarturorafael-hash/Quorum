@@ -248,9 +248,9 @@ class ApiService {
     });
   }
 
-  static async uploadEmployeeMeetingSpreadsheet(meetingId, file) {
+  static async uploadEmployeeMeetingSpreadsheet(meetingId, files) {
     const formData = new FormData();
-    formData.append('archivo', file);
+    (Array.isArray(files) ? files : [files]).forEach(file => formData.append('archivo', file));
     const response = await fetch(`${API_URL}/employee/meetings/${meetingId}/spreadsheets`, {
       method: 'POST',
       headers: { 'X-Quorum-Request': '1' },
@@ -263,6 +263,27 @@ class ApiService {
       : { message: await response.text() };
     if (!response.ok) {
       const error = new Error(data.message || `No se pudo subir el Excel (HTTP ${response.status}).`);
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  }
+
+  static async uploadEmployeeMeetingImages(meetingId, images) {
+    const formData = new FormData();
+    images.forEach(image => formData.append('imagenes', image));
+    const response = await fetch(`${API_URL}/employee/meetings/${meetingId}/images`, {
+      method: 'POST',
+      headers: { 'X-Quorum-Request': '1' },
+      credentials: 'include',
+      body: formData
+    });
+    const contentType = response.headers.get('content-type') || '';
+    const data = contentType.includes('application/json')
+      ? await response.json()
+      : { message: await response.text() };
+    if (!response.ok) {
+      const error = new Error(data.message || `No se pudieron subir las imágenes (HTTP ${response.status}).`);
       error.status = response.status;
       throw error;
     }
@@ -449,7 +470,16 @@ class ApiService {
     });
   }
 
-  static async updateReunion(id, data) {
+  static async updateReunion(id, data, convocatoriaImages = []) {
+    if (convocatoriaImages.length) {
+      const formData = new FormData();
+      formData.append('meetingData', JSON.stringify(data));
+      convocatoriaImages.forEach(image => formData.append('imagenes', image));
+      return this.request(`/reuniones/${id}/con-imagenes`, {
+        method: 'PUT',
+        body: formData
+      });
+    }
     return this.request(`/reuniones/${id}`, {
       method: 'PUT',
       body: JSON.stringify(data)
@@ -470,6 +500,38 @@ class ApiService {
     return this.request(`/reuniones/${id}/minuta`, {
       method: 'PUT',
       body: JSON.stringify({ minuta })
+    });
+  }
+
+  static async updateMeetingAttendance(id, asistencia) {
+    return this.request(`/reuniones/${id}/asistencia`, {
+      method: 'PUT',
+      body: JSON.stringify({ asistencia })
+    });
+  }
+
+  static async getCompanyAgreementLedger() {
+    return this.request('/reuniones/acuerdos');
+  }
+
+  static async updateCompanyAgreementStatus(agreement, estado) {
+    const path = agreement.seguimientoId
+      ? `/reuniones/${agreement.reunionId}/seguimientos/${agreement.seguimientoId}/acuerdos/${agreement.acuerdoId}`
+      : `/reuniones/${agreement.reunionId}/acuerdos/${agreement.acuerdoId}`;
+    return this.request(path, {
+      method: 'PUT',
+      body: JSON.stringify({ estado })
+    });
+  }
+
+  static async getEmployeeAgreementLedger() {
+    return this.request('/employee/agreements');
+  }
+
+  static async updateEmployeeAgreementStatus(agreement, estado) {
+    return this.request(`/employee/agreements/${agreement.reunionId}/${agreement.acuerdoId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ estado, seguimientoId: agreement.seguimientoId || '' })
     });
   }
 

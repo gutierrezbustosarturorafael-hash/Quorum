@@ -7,7 +7,9 @@ const meetingUpload = require('../middleware/meetingUpload');
 const convocationImageUpload = require('../middleware/convocationImageUpload');
 const employeeAuth = require('../middleware/employeeAuth');
 const employeeAssignmentAuth = require('../middleware/employeeAssignmentAuth');
+const directivoAgreementAuth = require('../middleware/directivoAgreementAuth');
 const employeeSpreadsheetUpload = require('../middleware/employeeSpreadsheetUpload');
+const employeeMeetingImageUpload = require('../middleware/employeeMeetingImageUpload');
 const presentationUpload = require('../middleware/presentationUpload');
 const strategicPlanUpload = require('../middleware/strategicPlanUpload');
 const authRateLimit = require('../middleware/authRateLimit');
@@ -21,11 +23,33 @@ const {
   accountSelectionValidation,
   accountUnificationValidation,
   reunionValidation,
+  attendanceValidation,
+  agreementStatusValidation,
   updateReunionValidation,
   rescheduleWeeklyMeetingValidation,
   updateTextValidation,
   handleValidation
 } = require('../middleware/validation');
+
+const validateMultipartMeetingData = (validators, controller) => async (req, res, next) => {
+  try {
+    const parsedMeetingData = JSON.parse(req.body?.meetingData || '');
+    if (!parsedMeetingData || typeof parsedMeetingData !== 'object' || Array.isArray(parsedMeetingData)) {
+      return res.status(400).json({ success: false, message: 'Los datos de la reunión no son válidos.' });
+    }
+    req.body = parsedMeetingData;
+    await Promise.all(validators.slice(0, -1).map(validation => validation.run(req)));
+    let isValid = false;
+    handleValidation(req, res, () => { isValid = true; });
+    if (isValid) return controller(req, res, next);
+    return undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return res.status(400).json({ success: false, message: 'Los datos de la reunión no son válidos.' });
+    }
+    return next(error);
+  }
+};
 
 // ===== RUTAS PUBLICAS =====
 router.post('/register', registerValidation, authRateLimit, EmpresaController.register);
@@ -65,6 +89,8 @@ router.delete('/empresa/empleados/:employeeId/indicadores-personales/:objectiveI
 
 // Portal independiente de empleados
 router.get('/employee/portal', employeeAuth, EmpresaController.getEmployeePortal);
+router.get('/employee/agreements', employeeAuth, directivoAgreementAuth, EmpresaController.getEmployeeAgreementLedger);
+router.put('/employee/agreements/:meetingId/:agreementId', employeeAuth, directivoAgreementAuth, agreementStatusValidation, EmpresaController.updateEmployeeAgreementStatus);
 router.get('/employee/session', employeeAuth, EmpresaController.employeeSession);
 router.post('/employee/session/company', employeeAuth, EmpresaController.switchEmployeeCompany);
 router.post('/employee/team/employees', employeeAuth, employeeAssignmentAuth, EmpresaController.addEmployeeFromEmployeePortal);
@@ -72,9 +98,10 @@ router.post('/employee/managed-subareas', employeeAuth, employeeAssignmentAuth, 
 router.post('/employee/area-objectives', employeeAuth, employeeAssignmentAuth, EmpresaController.createEmployeeAreaObjective);
 router.put('/employee/area-objectives/:objectiveId', employeeAuth, employeeAssignmentAuth, EmpresaController.updateEmployeeAreaObjective);
 router.delete('/employee/area-objectives/:objectiveId', employeeAuth, employeeAssignmentAuth, EmpresaController.deleteEmployeeAreaObjective);
-router.post('/employee/meetings/:id/spreadsheets', employeeAuth, employeeAssignmentAuth, resourceLimits('upload', 20), uploadBudget, employeeSpreadsheetUpload.single('archivo'), withUploadedFileCleanup(EmpresaController.uploadEmployeeMeetingSpreadsheet));
+router.post('/employee/meetings/:id/spreadsheets', employeeAuth, employeeAssignmentAuth, resourceLimits('upload', 20), uploadBudget, employeeSpreadsheetUpload.array('archivo', 20), withUploadedFileCleanup(EmpresaController.uploadEmployeeMeetingSpreadsheet));
 router.delete('/employee/meetings/:id/spreadsheets/:documentId', employeeAuth, employeeAssignmentAuth, EmpresaController.deleteEmployeeMeetingSpreadsheet);
 router.get('/employee/meetings/:id/spreadsheets/:documentId/indicators', employeeAuth, employeeAssignmentAuth, resourceLimits('preview', 20), EmpresaController.getEmployeeMeetingSpreadsheetInsights);
+router.post('/employee/meetings/:id/images', employeeAuth, employeeAssignmentAuth, resourceLimits('upload', 20), uploadBudget, employeeMeetingImageUpload.array('imagenes', 4), withUploadedFileCleanup(EmpresaController.uploadEmployeeMeetingImages));
 router.put('/employee/profile', employeeAuth, employeeAssignmentAuth, EmpresaController.completeEmployeeProfile);
 router.put('/employee/personal-strategy', employeeAuth, employeeAssignmentAuth, EmpresaController.updateEmployeePersonalStrategy);
 router.post('/employee/personal-meetings', employeeAuth, employeeAssignmentAuth, EmpresaController.createEmployeePersonalMeeting);
@@ -87,31 +114,17 @@ router.delete('/employee/personal-objectives/:objectiveId', employeeAuth, employ
 
 // Reuniones
 router.post('/reuniones', authMiddleware, reunionValidation, EmpresaController.createReunion);
-router.post('/reuniones/con-imagenes', authMiddleware, resourceLimits('upload', 20), uploadBudget, convocationImageUpload, withUploadedFileCleanup(async (req, res, next) => {
-  try {
-    const { meetingData } = req.body || {};
-    const parsedMeetingData = JSON.parse(meetingData);
-    if (!parsedMeetingData || typeof parsedMeetingData !== 'object' || Array.isArray(parsedMeetingData)) {
-      return res.status(400).json({ success: false, message: 'Los datos de la reunión no son válidos.' });
-    }
-    req.body = parsedMeetingData;
-    await Promise.all(reunionValidation.slice(0, -1).map(validation => validation.run(req)));
-    let isValid = false;
-    handleValidation(req, res, () => { isValid = true; });
-    if (isValid) return EmpresaController.createReunion(req, res, next);
-    return undefined;
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      return res.status(400).json({ success: false, message: 'Los datos de la reunión no son válidos.' });
-    }
-    return next(error);
-  }
-}));
+router.post('/reuniones/con-imagenes', authMiddleware, resourceLimits('upload', 20), uploadBudget, convocationImageUpload, withUploadedFileCleanup(validateMultipartMeetingData(reunionValidation, EmpresaController.createReunion)));
 router.put('/reuniones/:id/repeticion/fecha', authMiddleware, rescheduleWeeklyMeetingValidation, EmpresaController.rescheduleWeeklyReunion);
 router.put('/reuniones/:id/repeticion/detener', authMiddleware, EmpresaController.stopWeeklyReunion);
+router.put('/reuniones/:id/con-imagenes', authMiddleware, resourceLimits('upload', 20), uploadBudget, convocationImageUpload, withUploadedFileCleanup(validateMultipartMeetingData(updateReunionValidation, EmpresaController.updateReunion)));
 router.put('/reuniones/:id', authMiddleware, updateReunionValidation, EmpresaController.updateReunion);
 router.put('/reuniones/:id/completar', authMiddleware, EmpresaController.completeReunion);
 router.put('/reuniones/:id/minuta', authMiddleware, updateTextValidation, EmpresaController.updateMinuta);
+router.put('/reuniones/:id/asistencia', authMiddleware, attendanceValidation, EmpresaController.updateMeetingAttendance);
+router.get('/reuniones/acuerdos', authMiddleware, EmpresaController.getCompanyAgreementLedger);
+router.put('/reuniones/:id/acuerdos/:agreementId', authMiddleware, agreementStatusValidation, EmpresaController.updateCompanyAgreementStatus);
+router.put('/reuniones/:id/seguimientos/:followUpId/acuerdos/:agreementId', authMiddleware, agreementStatusValidation, EmpresaController.updateCompanyAgreementStatus);
 router.post('/reuniones/:id/documentos', authMiddleware, resourceLimits('upload', 20), uploadBudget, presentationUpload.array('archivo', 20), withUploadedFileCleanup(EmpresaController.uploadReunionDocumento));
 router.get('/reuniones/:id/documentos/:documentoId/vista-previa', authMiddleware, resourceLimits('preview', 20), EmpresaController.previewReunionDocumento);
 router.put('/reuniones/:id/presentacion/:documentoId/rangos', authMiddleware, EmpresaController.updatePresentationAreaRanges);

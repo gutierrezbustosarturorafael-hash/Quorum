@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Row, Col, Card, Button, Form, Badge, Modal, Alert, Spinner } from 'react-bootstrap';
 import { FileSpreadsheet } from 'lucide-react';
-import { saveAs } from 'file-saver';
 import { jsPDF } from 'jspdf';
 import ApiService from '../services/apiService';
+import AgreementLedger from './AgreementLedger';
 import { MEETING_STATUSES, normalizeMeetingStatus } from '../utils/meetingStatus';
 import SlideCommit from './SlideCommit/SlideCommit';
 import { sortMeetingsByProximity } from '../utils/meetingDate';
@@ -142,10 +142,15 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
     edit: false,
     config: false,
     minute: false,
+    attendance: false,
     followUp: false,
     presentation: false
   });
   const [selected, setSelected] = useState(null);
+  const [showAgreementLedger, setShowAgreementLedger] = useState(false);
+  const [agreementLedger, setAgreementLedger] = useState([]);
+  const [agreementLedgerLoading, setAgreementLedgerLoading] = useState(false);
+  const [agreementLedgerError, setAgreementLedgerError] = useState('');
   const [editData, setEditData] = useState({
     titulo: '',
     fecha: '',
@@ -162,6 +167,8 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
   const [loading, setLoading] = useState(false);
   const [followUpFeedback, setFollowUpFeedback] = useState('');
   const [minuteAgreements, setMinuteAgreements] = useState([]);
+  const [attendanceEntries, setAttendanceEntries] = useState([]);
+  const [newAttendanceGuest, setNewAttendanceGuest] = useState('');
   const [meetingObjectives, setMeetingObjectives] = useState([]);
   const [newMeetingObjective, setNewMeetingObjective] = useState({
     nombre: '', descripcion: '', area: '', prioridad: 'media', progreso: 0, status: 'pendiente'
@@ -175,6 +182,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
   const [documentArea, setDocumentArea] = useState('');
   const [documentFiles, setDocumentFiles] = useState([]);
   const [convocationImages, setConvocationImages] = useState([]);
+  const [editConvocationImages, setEditConvocationImages] = useState([]);
   const [presentationFile, setPresentationFile] = useState(null);
   const [presentationRangesDraft, setPresentationRangesDraft] = useState({});
   const [presentationPreviewPage, setPresentationPreviewPage] = useState(1);
@@ -289,6 +297,27 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
     }
     setConvocationImages(current => [...current, ...selectedFiles]);
   };
+  const addEditConvocationImages = event => {
+    const selectedFiles = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!selectedFiles.length) return;
+    const existingCount = selected?.convocatoriaImagenes?.length || 0;
+    if (existingCount + editConvocationImages.length + selectedFiles.length > MAX_CONVOCATION_IMAGES) {
+      alert(`Puedes adjuntar hasta ${MAX_CONVOCATION_IMAGES} imágenes en total a la convocatoria.`);
+      return;
+    }
+    const invalidFile = selectedFiles.find(file => {
+      const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+      return !CONVOCATION_IMAGE_EXTENSIONS.has(extension)
+        || file.size > MAX_CONVOCATION_IMAGE_SIZE
+        || (file.type && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type));
+    });
+    if (invalidFile) {
+      alert('Selecciona imágenes JPG, PNG o WebP de hasta 2 MB cada una.');
+      return;
+    }
+    setEditConvocationImages(current => [...current, ...selectedFiles]);
+  };
   const [configData, setConfigData] = useState({
     status: 'pendiente',
     resultadoExitoso: false,
@@ -312,6 +341,93 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
     id: directivo.id || directivo._id
   }));
   const empleados = companyData?.empleados || [];
+
+  const getAttendanceRoster = meeting => {
+    const normalizeName = value => String(value || '').trim().toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const savedEntries = meeting.asistencia || [];
+    const savedById = new Map(savedEntries.map(entry => [entry.personaId, entry]));
+    const invitedEmployeeIds = new Set((meeting.empleadosInvitados || []).map(String));
+    const selectedDirectorIds = new Set((meeting.directivosSeleccionados || []).map(String));
+    const meetingAreas = new Set((meeting.departamentos || []).map(normalizeAreaName));
+    const roster = [];
+    const rosterIds = new Set();
+    const rosterNames = new Set();
+    const addPerson = person => {
+      if (!person.personaId || rosterIds.has(person.personaId)) return;
+      rosterIds.add(person.personaId);
+      rosterNames.add(normalizeName(person.nombre));
+      const saved = savedById.get(person.personaId);
+      roster.push({
+        ...person,
+        ...(saved ? {
+          _id: saved._id,
+          estatus: saved.estatus,
+          horaLlegada: saved.horaLlegada
+        } : {})
+      });
+    };
+
+    directivos
+      .filter(director => {
+        const id = String(director.id || director._id || '');
+        const areas = [director.area, ...(director.areasACargo || [])].map(normalizeAreaName);
+        return meeting.esParaTodos
+          || selectedDirectorIds.has(id)
+          || (!selectedDirectorIds.size && areas.some(area => meetingAreas.has(area)));
+      })
+      .forEach(director => addPerson({
+        personaId: `directivo:${director.id || director._id}`,
+        nombre: director.nombre || director.email || 'Directivo',
+        area: director.area || '',
+        tipo: 'directivo',
+        estatus: '',
+        horaLlegada: ''
+      }));
+
+    empleados
+      .filter(employee => employee.rol !== 'directivo'
+        && (meeting.esParaTodos || invitedEmployeeIds.has(String(employee._id || employee.id))))
+      .forEach(employee => addPerson({
+        personaId: `colaborador:${employee._id || employee.id}`,
+        nombre: employee.nombre || employee.email || 'Colaborador',
+        area: employee.area || '',
+        tipo: 'colaborador',
+        estatus: '',
+        horaLlegada: ''
+      }));
+
+    (meeting.participantes || [])
+      .filter(name => typeof name === 'string' && name.trim() && normalizeName(name) !== 'toda la empresa')
+      .forEach((name, index) => {
+        if (rosterNames.has(normalizeName(name))) return;
+        const normalized = normalizeName(name);
+        addPerson({
+          personaId: `participante:${index}:${normalized.slice(0, 100)}`,
+          nombre: name.trim(),
+          area: '',
+          tipo: 'participante',
+          estatus: '',
+          horaLlegada: ''
+        });
+      });
+
+    savedEntries
+      .filter(entry => !rosterIds.has(entry.personaId))
+      .forEach(entry => {
+        rosterIds.add(entry.personaId);
+        roster.push({ ...entry });
+      });
+    return roster;
+  };
+
+  const openAttendanceModal = meeting => {
+    setSelected(meeting);
+    setAttendanceEntries(getAttendanceRoster(meeting));
+    setNewAttendanceGuest('');
+    setModals(current => ({ ...current, config: false, attendance: true }));
+  };
 
   const getAreaDirector = area => directivos.find(directivo =>
     normalizeAreaName(directivo.area) === normalizeAreaName(area)
@@ -708,10 +824,38 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
       return;
     }
     if (!window.confirm(`¿Eliminar "${documento.nombreArchivo}"? Esta acción no se puede deshacer.`)) return;
+    const meetingId = selected.id || selected._id;
     setLoading(true);
     try {
-      await ApiService.deleteReunionDocumento(selected.id, documento._id);
-      updateMeetingDocuments(selected.id, documents => documents.filter(item => item._id !== documento._id));
+      await ApiService.deleteReunionDocumento(meetingId, documento._id);
+      const removeDocument = meeting => {
+        const remainingDocuments = (meeting.documentos || []).filter(item =>
+          String(item._id) !== String(documento._id)
+        );
+        const duplicateRemains = remainingDocuments.some(item =>
+          normalizeAreaName(item.area) === normalizeAreaName(documento.area)
+            && item.nombreArchivo === documento.nombreArchivo
+        );
+        return {
+          ...meeting,
+          documentos: remainingDocuments,
+          cronograma: (meeting.cronograma || []).map(area => (
+            !duplicateRemains
+              && normalizeAreaName(area.area) === normalizeAreaName(documento.area)
+              ? {
+                  ...area,
+                  documentos: (area.documentos || []).filter(name => name !== documento.nombreArchivo)
+                }
+              : area
+          ))
+        };
+      };
+      setReuniones(current => current.map(meeting =>
+        String(meeting.id || meeting._id) === String(meetingId) ? removeDocument(meeting) : meeting
+      ));
+      setSelected(current => current && String(current.id || current._id) === String(meetingId)
+        ? removeDocument(current)
+        : current);
       alert('Documento eliminado. El área está disponible para cargar otro archivo.');
     } catch (error) {
       alert(`No se eliminó el documento. ${error.message || 'Verifica que la reunión siga disponible.'}`);
@@ -792,14 +936,14 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
   }, [selected, presentationIndex, presentationSpreadsheetIndex, presentationView, spreadsheetDocument, objetivos]);
 
   // Actualizar reunion
-  const actualizarReunion = async (id, data) => {
+  const actualizarReunion = async (id, data, convocatoriaImages = []) => {
     try {
       const sanitizedData = {
         ...data
       };
       if (data.status !== undefined) sanitizedData.status = normalizeMeetingStatus(data.status);
       if (data.estado !== undefined) sanitizedData.estado = normalizeMeetingStatus(data.estado);
-      const response = await ApiService.updateReunion(id, sanitizedData);
+      const response = await ApiService.updateReunion(id, sanitizedData, convocatoriaImages);
       if (response.success) {
         setReuniones(current => current.map(m =>
           String(m.id || m._id) === String(id)
@@ -817,6 +961,69 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
     } catch (error) {
       console.error('Error al actualizar reunion:', error);
       throw error;
+    }
+  };
+
+  const loadCompanyAgreementLedger = async () => {
+    setAgreementLedgerLoading(true);
+    setAgreementLedgerError('');
+    try {
+      const response = await ApiService.getCompanyAgreementLedger();
+      if (!response.success) {
+        throw new Error(response.message || 'No se pudo cargar la bitácora de acuerdos.');
+      }
+      setAgreementLedger(response.data?.acuerdos || []);
+      setShowAgreementLedger(true);
+    } catch (error) {
+      setAgreementLedgerError(error.message || 'No se pudo cargar la bitácora de acuerdos.');
+      setShowAgreementLedger(true);
+    } finally {
+      setAgreementLedgerLoading(false);
+    }
+  };
+
+  const updateCompanyAgreement = async (agreement, estado) => {
+    setAgreementLedgerError('');
+    try {
+      const response = await ApiService.updateCompanyAgreementStatus(agreement, estado);
+      if (!response.success || !response.data?.acuerdo) {
+        throw new Error(response.message || 'No se pudo actualizar el acuerdo.');
+      }
+      const updatedAgreement = response.data.acuerdo;
+      const agreementId = String(updatedAgreement._id || updatedAgreement.id);
+      setAgreementLedger(current => current.map(item =>
+        item.reunionId === agreement.reunionId
+          && item.seguimientoId === agreement.seguimientoId
+          && item.acuerdoId === agreement.acuerdoId
+          ? {
+              ...item,
+              estado: updatedAgreement.estado,
+              historial: updatedAgreement.historial || [],
+              actualizadoEn: updatedAgreement.updatedAt || item.actualizadoEn
+            }
+          : item
+      ));
+      setReuniones(current => current.map(meeting => {
+        if (String(meeting.id || meeting._id) !== String(agreement.reunionId)) return meeting;
+        const updateItems = items => (items || []).map(item =>
+          String(item._id || item.id) === agreementId
+            ? { ...item, ...updatedAgreement }
+            : item
+        );
+        if (agreement.seguimientoId) {
+          return {
+            ...meeting,
+            seguimientos: (meeting.seguimientos || []).map(followUp =>
+              String(followUp._id || followUp.id) === agreement.seguimientoId
+                ? { ...followUp, acuerdos: updateItems(followUp.acuerdos) }
+                : followUp
+            )
+          };
+        }
+        return { ...meeting, acuerdos: updateItems(meeting.acuerdos) };
+      }));
+    } catch (error) {
+      setAgreementLedgerError(error.message || 'No se pudo actualizar el acuerdo.');
     }
   };
 
@@ -881,6 +1088,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
 
   const abrirEditorReunion = meeting => {
     setSelected(meeting);
+    setEditConvocationImages([]);
     setEditData({
       titulo: meeting.titulo || '',
       fecha: meeting.fecha || '',
@@ -889,7 +1097,10 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
       duracion: meeting.duracion || '',
       objetivo: meeting.objetivo || '',
       coordinador: meeting.coordinador || '',
-      agenda: (meeting.agenda || []).join('\n')
+      agenda: (meeting.agenda || []).join('\n'),
+      departamentos: meeting.departamentos || [],
+      empleadosInvitados: (meeting.empleadosInvitados || [])
+        .map(employee => String(employee?._id || employee?.id || employee))
     });
     setModals(current => ({ ...current, edit: true }));
   };
@@ -902,7 +1113,8 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
       const response = await actualizarReunion(selected.id || selected._id, {
         ...editData,
         agenda: editData.agenda.split('\n').map(item => item.trim()).filter(Boolean)
-      });
+      }, editConvocationImages);
+      setEditConvocationImages([]);
       setModals(current => ({ ...current, edit: false }));
       setSelected(null);
       if (response.convocatoriaEnviada) {
@@ -1005,6 +1217,48 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
     } catch (error) {
       console.error('Error al eliminar reunión:', error);
       alert(`No se eliminó la reunión. ${error.message || 'Inténtalo de nuevo.'}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const addAttendanceGuest = () => {
+    const nombre = newAttendanceGuest.trim();
+    if (!nombre || nombre.length > 160) {
+      alert('Escribe un nombre de hasta 160 caracteres para agregar al invitado.');
+      return;
+    }
+    setAttendanceEntries(current => [...current, {
+      personaId: `guest:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`,
+      nombre,
+      area: '',
+      tipo: 'invitado',
+      estatus: '',
+      horaLlegada: ''
+    }]);
+    setNewAttendanceGuest('');
+  };
+
+  const guardarPaseLista = async () => {
+    if (!selected) return;
+    setLoading(true);
+    try {
+      const meetingId = selected.id || selected._id;
+      const response = await ApiService.updateMeetingAttendance(meetingId, attendanceEntries);
+      if (!response.success) {
+        throw new Error(response.message || 'No se pudo guardar la lista de asistencia.');
+      }
+      const asistencia = response.data?.asistencia || attendanceEntries;
+      setSelected(current => ({ ...current, asistencia }));
+      setReuniones(current => current.map(meeting =>
+        String(meeting.id || meeting._id) === String(meetingId)
+          ? { ...meeting, asistencia }
+          : meeting
+      ));
+      setModals(current => ({ ...current, attendance: false, config: true }));
+    } catch (error) {
+      console.error('Error al guardar pase de lista:', error);
+      alert(`No se guardó la lista de asistencia. ${error.message || 'Inténtalo de nuevo.'}`);
     } finally {
       setLoading(false);
     }
@@ -1231,8 +1485,10 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
       rows.forEach(row => drawRow(row));
       y += 4;
     };
-    const participants = selected.participantes || [];
-    const agreements = selected.acuerdos || [];
+    const participants = selected.asistencia?.length
+      ? selected.asistencia
+      : getAttendanceRoster(selected);
+    const agreements = minuteAgreements || [];
     const agenda = selected.agenda || [];
 
     pdf.setDrawColor(...colors.border);
@@ -1272,12 +1528,21 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
     );
     addText('PARTICIPANTES', { size: 11, bold: true, color: colors.navy, spacing: 4 });
     drawTable(
-      ['PARTICIPANTE', 'ÁREA / FUNCIÓN', 'FIRMA', 'HORA DE LLEGADA'],
-      (participants.length ? participants : ['No se registraron participantes']).map(participant => [
-        participant,
-        selected.departamentos?.join(', ') || 'Por definir',
-        '',
-        ''
+      ['PARTICIPANTE', 'ÁREA / FUNCIÓN', 'ASISTENCIA', 'HORA DE LLEGADA'],
+      (participants.length ? participants : [{
+        nombre: 'No se registraron participantes',
+        estatus: 'Sin registrar'
+      }]).map(participant => [
+        participant.nombre,
+        participant.area || selected.departamentos?.join(', ') || 'Por definir',
+        participant.estatus === 'presente'
+          ? 'Presente'
+          : participant.estatus === 'retardo'
+            ? 'Retardo'
+            : participant.estatus === 'ausente'
+              ? 'Ausente'
+              : participant.estatus || 'Sin registrar',
+        participant.horaLlegada || ''
       ]),
       [contentWidth * 0.34, contentWidth * 0.25, contentWidth * 0.25, contentWidth * 0.16]
     );
@@ -1305,8 +1570,18 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
       );
     }
     addText(`Generado: ${new Date().toLocaleString('es-MX')}`, { size: 7.5, color: [100, 116, 139], spacing: 0 });
-    const blob = pdf.output('blob');
-    saveAs(blob, `minuta_${selected.fecha}_${selected.titulo.slice(0, 30)}.pdf`);
+    const title = String(selected.titulo || 'reunion')
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+      .slice(0, 30) || 'reunion';
+    const filename = `minuta_${selected.fecha || 'sin-fecha'}_${title}.pdf`;
+    const downloadUrl = URL.createObjectURL(pdf.output('blob'));
+    const downloadLink = document.createElement('a');
+    downloadLink.href = downloadUrl;
+    downloadLink.download = filename;
+    document.body.appendChild(downloadLink);
+    downloadLink.click();
+    downloadLink.remove();
+    window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
   };
 
   const parseMeetingDate = meeting => {
@@ -1758,11 +2033,46 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
           <h2>Gestión de reuniones</h2>
           <p>Organiza tus reuniones y mantén al equipo al tanto de cada actividad.</p>
         </div>
-        <Button variant="primary" onClick={() => setModals({ ...modals, new: true })}>
-          Nueva reunión
-        </Button>
+        <div className="d-flex flex-wrap gap-2">
+          <Button
+            variant={showAgreementLedger ? 'outline-secondary' : 'outline-primary'}
+            onClick={() => {
+              if (showAgreementLedger) setShowAgreementLedger(false);
+              else loadCompanyAgreementLedger();
+            }}
+          >
+            {showAgreementLedger ? 'Volver a reuniones' : 'Bitácora de acuerdos'}
+          </Button>
+          {!showAgreementLedger && (
+            <Button variant="primary" onClick={() => setModals({ ...modals, new: true })}>
+              Nueva reunión
+            </Button>
+          )}
+        </div>
       </div>
 
+      {showAgreementLedger ? (
+        <Card className="mb-4">
+          <Card.Body>
+            <div className="d-flex flex-wrap justify-content-between align-items-start mb-3">
+              <div>
+                <h3 className="h5 mb-1">Bitácora de acuerdos</h3>
+                <p className="text-muted small mb-0">Consulta fechas, responsables, estados e historial de cambios.</p>
+              </div>
+              <Button variant="outline-secondary" size="sm" onClick={loadCompanyAgreementLedger} disabled={agreementLedgerLoading}>
+                Actualizar
+              </Button>
+            </div>
+            <AgreementLedger
+              agreements={agreementLedger}
+              loading={agreementLedgerLoading}
+              error={agreementLedgerError}
+              onUpdateStatus={updateCompanyAgreement}
+            />
+          </Card.Body>
+        </Card>
+      ) : (
+      <>
       <section className="meeting-overview mb-4" aria-label="Resumen de reuniones">
         <div className="meeting-overview-count">
           <span>Reuniones abiertas</span>
@@ -1865,6 +2175,8 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
             </Card>
           )
       )}
+      </>
+      )}
 
       {/* ===== MODAL NUEVA REUNION ===== */}
       <Modal show={modals.new} onHide={() => setModals({ ...modals, new: false })} size="lg">
@@ -1881,6 +2193,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
         show={modals.edit}
         onHide={() => {
           setModals(current => ({ ...current, edit: false }));
+          setEditConvocationImages([]);
           setSelected(null);
         }}
         size="lg"
@@ -1981,8 +2294,146 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
                 onChange={event => setEditData(current => ({ ...current, agenda: event.target.value }))}
               />
             </Form.Group>
+            <Form.Group className="mt-3">
+              <Form.Label>Agregar áreas completas y sus directivos</Form.Label>
+              <div className="border rounded p-3 d-flex flex-column gap-2">
+                {[...new Set([
+                  ...(selected?.departamentos || []),
+                  ...(companyData?.departamentos || [])
+                ])].map(area => {
+                  const alreadyInvited = (selected?.departamentos || [])
+                    .some(currentArea => normalizeAreaName(currentArea) === normalizeAreaName(area));
+                  const areaDirectors = directivos.filter(director =>
+                    normalizeAreaName(director.area) === normalizeAreaName(area)
+                  );
+                  return (
+                    <Form.Check
+                      key={area}
+                      type="checkbox"
+                      label={`${area}${areaDirectors.length ? ` · Directivos: ${areaDirectors.map(director => director.nombre).join(', ')}` : ' · Sin directivo asignado'}`}
+                      checked={(editData.departamentos || []).some(currentArea =>
+                        normalizeAreaName(currentArea) === normalizeAreaName(area)
+                      )}
+                      disabled={alreadyInvited}
+                      onChange={() => setEditData(current => ({
+                        ...current,
+                        departamentos: (current.departamentos || []).some(currentArea =>
+                          normalizeAreaName(currentArea) === normalizeAreaName(area)
+                        )
+                          ? current.departamentos.filter(currentArea =>
+                              normalizeAreaName(currentArea) !== normalizeAreaName(area)
+                            )
+                          : [...(current.departamentos || []), area]
+                      }))}
+                    />
+                  );
+                })}
+                <Form.Text className="text-muted">
+                  Las áreas y personas ya convocadas se conservarán. Al agregar un área, se incluirán sus directivos asignados.
+                </Form.Text>
+              </div>
+            </Form.Group>
+            <Form.Group className="mt-3">
+              <Form.Label>Agregar colaboradores convocados</Form.Label>
+              <Row className="g-2 mb-2">
+                <Col md={5}>
+                  <Form.Select
+                    aria-label="Filtrar colaboradores por área"
+                    value={employeeAreaFilter}
+                    onChange={event => setEmployeeAreaFilter(event.target.value)}
+                  >
+                    <option value="">Todas las áreas</option>
+                    {(companyData?.departamentos || []).map(area => <option key={area} value={area}>{area}</option>)}
+                  </Form.Select>
+                </Col>
+                <Col md={7}>
+                  <Form.Control
+                    type="search"
+                    aria-label="Buscar colaborador"
+                    value={employeeNameFilter}
+                    onChange={event => setEmployeeNameFilter(event.target.value)}
+                    placeholder="Buscar por nombre o correo"
+                  />
+                </Col>
+              </Row>
+              <div className="border rounded p-3 d-flex flex-column gap-2" style={{ maxHeight: '220px', overflowY: 'auto' }}>
+                {empleados.filter(employee => {
+                  const areaMatches = !employeeAreaFilter
+                    || normalizeAreaName(employee.area) === normalizeAreaName(employeeAreaFilter);
+                  const search = employeeNameFilter.trim().toLocaleLowerCase('es');
+                  const nameMatches = !search
+                    || `${employee.nombre || ''} ${employee.email || ''}`.toLocaleLowerCase('es').includes(search);
+                  return areaMatches && nameMatches;
+                }).map(employee => {
+                  const employeeId = String(employee._id || employee.id);
+                  const alreadyInvited = (selected?.empleadosInvitados || []).some(invited =>
+                    String(invited?._id || invited?.id || invited) === employeeId
+                  );
+                  return (
+                    <Form.Check
+                      key={employeeId}
+                      type="checkbox"
+                      label={`${employee.nombre || 'Perfil pendiente'} · ${employee.area || 'Sin área'} · ${employee.email}`}
+                      checked={(editData.empleadosInvitados || []).includes(employeeId)}
+                      disabled={alreadyInvited}
+                      onChange={() => setEditData(current => ({
+                        ...current,
+                        empleadosInvitados: (current.empleadosInvitados || []).includes(employeeId)
+                          ? current.empleadosInvitados.filter(id => id !== employeeId)
+                          : [...(current.empleadosInvitados || []), employeeId]
+                      }))}
+                    />
+                  );
+                })}
+                {!empleados.length && <div className="small text-muted">No hay colaboradores disponibles.</div>}
+              </div>
+            </Form.Group>
+            <Form.Group className="mt-3">
+              <Form.Label>Agregar imágenes a la convocatoria</Form.Label>
+              {(selected?.convocatoriaImagenes || []).length > 0 && (
+                <ul className="list-group mb-2">
+                  {selected.convocatoriaImagenes.map(image => (
+                    <li key={image._id || image.nombreArchivo} className="list-group-item">
+                      {image.nombreArchivo}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <Form.Control
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                disabled={loading
+                  || (selected?.convocatoriaImagenes?.length || 0) + editConvocationImages.length >= MAX_CONVOCATION_IMAGES}
+                onChange={addEditConvocationImages}
+                aria-describedby="edit-convocation-image-help"
+              />
+              <Form.Text id="edit-convocation-image-help" className="text-muted">
+                Las imágenes actuales se conservarán. Puedes agregar hasta completar 3 imágenes JPG, PNG o WebP de máximo 2 MB cada una.
+              </Form.Text>
+              {editConvocationImages.length > 0 && (
+                <ul className="list-group mt-2">
+                  {editConvocationImages.map((file, index) => (
+                    <li key={`${file.name}-${file.lastModified}-${index}`} className="list-group-item d-flex justify-content-between align-items-center gap-2">
+                      <span className="text-break">{file.name}</span>
+                      <Button
+                        type="button"
+                        variant="outline-secondary"
+                        size="sm"
+                        aria-label={`Quitar ${file.name}`}
+                        onClick={() => setEditConvocationImages(current =>
+                          current.filter((_, fileIndex) => fileIndex !== index)
+                        )}
+                      >
+                        Quitar
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Form.Group>
             <Alert variant="info" className="small mt-3 mb-0">
-              Al cambiar los datos principales se enviará una convocatoria actualizada a las personas invitadas.
+              Al cambiar los datos, agregar personas o adjuntar imágenes, se enviará una convocatoria actualizada a todas las personas invitadas.
             </Alert>
           </Modal.Body>
           <Modal.Footer>
@@ -1990,6 +2441,7 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
               variant="secondary"
               onClick={() => {
                 setModals(current => ({ ...current, edit: false }));
+                setEditConvocationImages([]);
                 setSelected(null);
               }}
             >
@@ -2010,6 +2462,15 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
         <Modal.Body>
           <p><strong>{selected?.titulo}</strong></p>
           <p className="text-muted small">Fecha: {selected?.fecha}</p>
+          <div className="mb-3">
+            <Button
+              variant="outline-primary"
+              onClick={() => openAttendanceModal(selected)}
+              disabled={!selected || loading}
+            >
+              Pasar lista
+            </Button>
+          </div>
 
           {isLatestWeeklyMeeting(selected) && normalizeMeetingStatus(selected?.status || selected?.estado) === 'pendiente' && (
             <Card className="mb-3 border-primary-subtle">
@@ -2136,6 +2597,35 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
               )}
             </Card.Body>
           </Card>
+
+          {(selected?.imagenesParticipantes || []).length > 0 && (
+            <Card className="mb-3 border-info-subtle">
+              <Card.Body>
+                <Card.Title className="h6">Imágenes compartidas por convocados</Card.Title>
+                <div className="d-flex flex-wrap gap-3">
+                  {selected.imagenesParticipantes.map(image => (
+                    <a
+                      key={image._id || image.url}
+                      href={getDocumentUrl(image)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="d-flex flex-column gap-1 text-decoration-none"
+                      style={{ width: '132px' }}
+                    >
+                      <img
+                        src={getDocumentUrl(image)}
+                        alt={image.nombreArchivo || 'Imagen compartida'}
+                        loading="lazy"
+                        style={{ width: '132px', height: '96px', objectFit: 'cover', borderRadius: '6px' }}
+                      />
+                      <span className="small text-break">{image.nombreCargador || 'Convocado'}</span>
+                      <span className="small text-muted text-break">{image.nombreArchivo}</span>
+                    </a>
+                  ))}
+                </div>
+              </Card.Body>
+            </Card>
+          )}
 
           <Form.Group className="mb-2">
             <Form.Label>Estado</Form.Label>
@@ -2450,6 +2940,132 @@ const MeetingManager = ({ reuniones, setReuniones, companyData, objetivos = [], 
             {loading ? 'Guardando...' : 'Guardar'}
           </Button>
           </div>
+        </Modal.Footer>
+      </Modal>
+
+      <Modal
+        show={modals.attendance}
+        onHide={() => setModals(current => ({ ...current, attendance: false, config: true }))}
+        size="lg"
+      >
+        <Modal.Header closeButton>
+          <Modal.Title>Pase de lista - {selected?.titulo}</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          <p className="small text-muted">
+            Registra el estatus y la hora de llegada de cada convocado. Puedes añadir personas que no estaban en la convocatoria.
+          </p>
+          {attendanceEntries.some(entry => !entry.estatus
+            || (entry.estatus !== 'ausente' && !entry.horaLlegada)) && (
+            <Alert variant="warning">
+              Selecciona un estatus para cada persona e indica su hora de llegada si asistió. La lista no marca ausencias automáticamente.
+            </Alert>
+          )}
+          {attendanceEntries.length ? attendanceEntries.map((entry, index) => (
+            <Card className="mb-2" key={entry.personaId}>
+              <Card.Body className="py-2">
+                <Row className="g-2 align-items-end">
+                  <Col md={4}>
+                    <div className="fw-semibold">{entry.nombre}</div>
+                    <div className="small text-muted">
+                      {entry.area || 'Sin área'} · {entry.tipo === 'directivo'
+                        ? 'Directivo'
+                        : entry.tipo === 'colaborador'
+                          ? 'Colaborador'
+                          : entry.tipo === 'invitado'
+                            ? 'Invitado'
+                            : 'Participante'}
+                    </div>
+                  </Col>
+                  <Col md={3}>
+                    <Form.Label className="small">Asistencia</Form.Label>
+                    <Form.Select
+                      aria-label={`Estatus de ${entry.nombre}`}
+                      value={entry.estatus}
+                      onChange={event => {
+                        const estatus = event.target.value;
+                        setAttendanceEntries(current => current.map((item, itemIndex) =>
+                          itemIndex === index
+                            ? { ...item, estatus, horaLlegada: estatus === 'ausente' ? '' : item.horaLlegada }
+                            : item
+                        ));
+                      }}
+                    >
+                      <option value="" disabled>Seleccionar estatus</option>
+                      <option value="ausente">Ausente</option>
+                      <option value="presente">Presente</option>
+                      <option value="retardo">Retardo</option>
+                    </Form.Select>
+                  </Col>
+                  <Col md={3}>
+                    <Form.Label className="small">Hora de llegada</Form.Label>
+                    <Form.Control
+                      type="time"
+                      value={entry.horaLlegada || ''}
+                      disabled={entry.estatus === 'ausente'}
+                      onChange={event => setAttendanceEntries(current => current.map((item, itemIndex) =>
+                        itemIndex === index ? { ...item, horaLlegada: event.target.value } : item
+                      ))}
+                    />
+                  </Col>
+                  {entry.personaId.startsWith('guest:') && (
+                    <Col md={2}>
+                      <Button
+                        variant="outline-danger"
+                        className="w-100"
+                        onClick={() => setAttendanceEntries(current => current.filter((_, itemIndex) => itemIndex !== index))}
+                        aria-label={`Quitar a ${entry.nombre}`}
+                      >
+                        Quitar
+                      </Button>
+                    </Col>
+                  )}
+                </Row>
+              </Card.Body>
+            </Card>
+          )) : (
+            <Alert variant="info">No hay personas convocadas en esta reunión. Puedes añadir invitados abajo.</Alert>
+          )}
+          <Row className="g-2 mt-3 align-items-end">
+            <Col>
+              <Form.Label htmlFor="attendance-guest-name">Añadir invitado</Form.Label>
+              <Form.Control
+                id="attendance-guest-name"
+                value={newAttendanceGuest}
+                maxLength={160}
+                onChange={event => setNewAttendanceGuest(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    addAttendanceGuest();
+                  }
+                }}
+                placeholder="Nombre de la persona"
+              />
+            </Col>
+            <Col xs="auto">
+              <Button variant="outline-secondary" onClick={addAttendanceGuest} disabled={!newAttendanceGuest.trim()}>
+                Añadir
+              </Button>
+            </Col>
+          </Row>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button
+            variant="secondary"
+            onClick={() => setModals(current => ({ ...current, attendance: false, config: true }))}
+            disabled={loading}
+          >
+            Cancelar
+          </Button>
+          <Button
+            variant="primary"
+            onClick={guardarPaseLista}
+            disabled={loading || attendanceEntries.some(entry => !entry.estatus
+              || (entry.estatus !== 'ausente' && !entry.horaLlegada))}
+          >
+            {loading ? 'Guardando...' : 'Guardar pase de lista'}
+          </Button>
         </Modal.Footer>
       </Modal>
 

@@ -35,7 +35,16 @@ test('two-company meeting lifecycle, invitations, uploads, personal resources an
   const createCompany = suffix => Company.create({ nombre: 'Empresa ' + suffix, razonSocial: 'Fixture ' + suffix, rfc: 'TEST' + suffix, representanteLegal: 'Persona', telefonoContacto: '5555555555', mision: 'Fixture', vision: 'Fixture', departamentos: ['Ventas'], verificacion: { estado: 'aprobada' }, directivos: [{ nombre: 'Directivo ' + suffix, email: 'director' + suffix + '@example.test', area: 'Ventas' }] });
   const a = await createCompany('A'), b = await createCompany('B');
   const ea = await Employee.create({ empresaId: a._id, email: 'a@example.test', nombre: 'A', area: 'Ventas', rol: 'trabajador' });
+  const eaOther = await Employee.create({ empresaId: a._id, email: 'a-other@example.test', nombre: 'A Otro', area: 'Ventas', rol: 'trabajador' });
+  const eaMarketing = await Employee.create({ empresaId: a._id, email: 'a-marketing@example.test', nombre: 'A Marketing', area: 'Marketing', rol: 'trabajador' });
   const eb = await Employee.create({ empresaId: b._id, email: 'b@example.test', nombre: 'B', area: 'Ventas', rol: 'trabajador' });
+  const marketingDirector = { nombre: 'Directiva Marketing', email: 'marketing@example.test', area: 'Marketing' };
+  await Company.updateOne({ _id: a._id }, {
+    $set: { departamentos: ['Ventas', 'Marketing'] },
+    $push: { directivos: marketingDirector }
+  });
+  const savedMarketingDirector = await Company.findById(a._id).select('directivos');
+  const marketingDirectorId = savedMarketingDirector.directivos.find(item => item.email === marketingDirector.email)._id;
   const sessions = require('../../src/services/sessions');
   const jwt = require('jsonwebtoken');
   const { COOKIE_NAMES } = require('../../src/utils/authCookies');
@@ -66,8 +75,10 @@ test('two-company meeting lifecycle, invitations, uploads, personal resources an
   await assert.rejects(Model.createReunion(a._id, { ...draft, directivosSeleccionados: [b.directivos[0]._id] }), { statusCode: 400 });
   t.mock.method(Model, 'getSmtpCredentials', async () => ({ email: 'dummy@example.test', password: 'dummy' }));
   const sentInvitations = [];
+  const sentRecipientEmails = [];
   const mail = t.mock.method(email, 'sendConvocatoria', async (meeting, name, recipients) => {
     sentInvitations.push(meeting);
+    sentRecipientEmails.push(recipients.map(person => person.email));
     assert.ok(recipients.some(person => person.email === ea.email));
     assert.ok(recipients.every(person => person.email !== eb.email));
     return { success: true };
@@ -92,6 +103,55 @@ test('two-company meeting lifecycle, invitations, uploads, personal resources an
   const url = '/uploads/reuniones/' + id + '/fixture.pdf';
   const doc = await Model.addReunionDocumento(a._id, id, { area: 'Ventas', nombreArchivo: 'fixture.pdf', tipo: 'PDF', url });
   assert.ok(doc._id);
+  const duplicateDoc = await Model.addReunionDocumento(a._id, id, {
+    area: 'Ventas',
+    nombreArchivo: 'fixture.pdf',
+    tipo: 'PDF',
+    url: `/uploads/reuniones/${id}/fixture-copy.pdf`
+  });
+  await Model.deleteReunionDocumento(a._id, id, duplicateDoc._id);
+  assert.ok((await Model.findReunion(a._id, id)).cronograma[0].documentos.includes('fixture.pdf'));
+  const uploadedSpreadsheets = await Model.addReunionDocumentos(a._id, id, [
+    { area: 'Ventas', nombreArchivo: 'enero.xlsx', tipo: 'XLSX', url: `/uploads/reuniones/${id}/enero.xlsx`, origen: 'empleado', empleadoId: ea._id },
+    { area: 'Ventas', nombreArchivo: 'febrero.xlsx', tipo: 'XLSX', url: `/uploads/reuniones/${id}/febrero.xlsx`, origen: 'empleado', empleadoId: ea._id }
+  ]);
+  assert.equal(uploadedSpreadsheets.length, 2);
+  const imageProfile = await Model.getEmpleadoProfile(a._id, ea._id);
+  const participantImages = Array.from({ length: 4 }, (_, index) => ({
+    nombreArchivo: `evidencia-${index + 1}.png`,
+    nombreCargador: ea.nombre,
+    contentType: 'image/png',
+    url: `/uploads/reuniones/${id}/evidencia-${index + 1}.png`
+  }));
+  const savedParticipantImages = await Model.addEmployeeMeetingImages(a._id, imageProfile, id, participantImages);
+  assert.equal(savedParticipantImages.length, 4);
+  await assert.rejects(
+    Model.addEmployeeMeetingImages(a._id, imageProfile, id, [participantImages[0]]),
+    { statusCode: 409 }
+  );
+  const otherEmployeeMeetings = await Model.getEmployeeMeetings(
+    a._id,
+    await Model.getEmpleadoProfile(a._id, eaOther._id)
+  );
+  assert.equal(otherEmployeeMeetings.find(meeting => String(meeting._id) === String(id)).imagenesParticipantes.length, 0);
+  await assert.rejects(
+    Model.addEmployeeMeetingImages(
+      a._id,
+      await Model.getEmpleadoProfile(a._id, eaMarketing._id),
+      id,
+      [participantImages[0]]
+    ),
+    { statusCode: 403 }
+  );
+  const activePastMeeting = await Model.createReunion(a._id, {
+    ...draft,
+    titulo: 'Reunión en curso',
+    fecha: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    status: 'en_curso',
+    estado: 'en_curso'
+  });
+  assert.ok((await Model.getEmployeeMeetings(a._id, imageProfile))
+    .some(meeting => String(meeting._id) === String(activePastMeeting._id)));
   await files.removeStoredFile(filePath);
   assert.ok(await fs.stat(filePath)); // Still referenced: must not move.
   await assert.rejects(Model.getReunionDocumento(b._id, id, doc._id), { statusCode: 404 });
@@ -141,11 +201,37 @@ test('two-company meeting lifecycle, invitations, uploads, personal resources an
   assert.equal(editResponse.body.data.titulo, 'Revisión mensual actualizada');
   assert.equal(editResponse.body.data.fecha, '2030-01-02');
   assert.equal(sentInvitations.length, 3);
+  const inviteeEditResponse = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  await Controller.updateReunion({
+    user: { empresaId: a._id },
+    params: { id: String(id) },
+    body: {
+      departamentos: ['Ventas', 'Marketing'],
+      empleadosInvitados: [ea._id, eaMarketing._id]
+    }
+  }, inviteeEditResponse);
+  assert.equal(inviteeEditResponse.body.convocatoriaEnviada, true);
+  assert.ok(inviteeEditResponse.body.data.directivosSeleccionados
+    .some(directorId => String(directorId) === String(marketingDirectorId)));
+  assert.ok(sentRecipientEmails[3].includes(eaMarketing.email));
+  assert.ok(sentRecipientEmails[3].includes(marketingDirector.email));
+  assert.equal(sentInvitations.length, 4);
   await Model.updateReunion(a._id, id, { status: 'completada', minuta: 'Minuta final', acuerdos: [{ descripcion: 'Entregar informe', responsable: 'Persona A', fechaCompromiso: '2030-01-05' }] });
   const saved = await Meeting.findById(id);
   assert.equal(saved.status, 'finalizada'); assert.equal(saved.estado, 'finalizada');
   assert.equal(saved.minuta, 'Minuta final'); assert.equal(saved.acuerdos[0].responsable, 'Persona A');
   assert.equal(saved.acuerdos[0].fechaCompromiso, '2030-01-05');
+  const attendance = [{
+    personaId: `colaborador:${ea._id}`,
+    nombre: ea.nombre,
+    area: ea.area,
+    tipo: 'colaborador',
+    estatus: 'presente',
+    horaLlegada: '10:05'
+  }];
+  await Model.updateMeetingAttendance(a._id, id, attendance);
+  assert.equal((await Model.findReunion(a._id, id)).asistencia[0].horaLlegada, '10:05');
+  await assert.rejects(Model.updateMeetingAttendance(b._id, id, attendance), { statusCode: 404 });
   assert.equal(saved.seguimientos[0].status, 'en_curso');
   await assert.rejects(Model.addReunionDocumento(a._id, id, { area: 'Ventas', nombreArchivo: 'late.pdf' }), { statusCode: 409 });
   const personal = await Model.createEmployeePersonalMeeting(a._id, ea._id, { titulo: 'Personal', fecha: '2030-01-01', hora: '09:00' });

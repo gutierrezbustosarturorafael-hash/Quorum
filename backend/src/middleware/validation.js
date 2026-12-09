@@ -97,6 +97,23 @@ const updateTextValidation = [
   handleValidation
 ];
 
+const attendanceValidation = [
+  body('asistencia').isArray({ max: 500 }).withMessage('La lista de asistencia no es válida'),
+  body('asistencia.*.personaId').isString().trim().isLength({ min: 1, max: 160 }).withMessage('El identificador del asistente no es válido'),
+  body('asistencia.*.nombre').isString().trim().isLength({ min: 1, max: 160 }).withMessage('El nombre del asistente no es válido'),
+  body('asistencia.*.area').optional().isString().trim().isLength({ max: 160 }).withMessage('El área del asistente no es válida'),
+  body('asistencia.*.tipo').isIn(['directivo', 'colaborador', 'participante', 'invitado']).withMessage('El tipo de asistente no es válido'),
+  body('asistencia.*.estatus').isIn(['presente', 'ausente', 'retardo']).withMessage('El estatus de asistencia no es válido'),
+  body('asistencia.*.horaLlegada').optional().isString().matches(/^$|^([01]\d|2[0-3]):[0-5]\d$/).withMessage('La hora de llegada debe tener formato HH:MM'),
+  handleValidation
+];
+
+const agreementStatusValidation = [
+  body('estado').isIn(['pendiente', 'en-proceso', 'completado']).withMessage('El estado del acuerdo no es válido'),
+  body('seguimientoId').optional({ checkFalsy: true }).isMongoId().withMessage('El seguimiento no es válido'),
+  handleValidation
+];
+
 const updateReunionValidation = [
   body('titulo').optional().isString().trim().isLength({ min: 2, max: 200 }).withMessage('El título no es válido'),
   body('fecha').optional().isISO8601({ strict: true, strictSeparator: true }).withMessage('La fecha no es válida'),
@@ -108,6 +125,10 @@ const updateReunionValidation = [
   text('minuta', 'La minuta', 30000),
   text('conclusion', 'La conclusión', 5000),
   body('agenda').optional().isArray({ max: 50 }).withMessage('La agenda no es válida'),
+  body('departamentos').optional().isArray({ max: 50 }).withMessage('Los departamentos no son válidos'),
+  body('departamentos.*').isString().trim().isLength({ min: 1, max: 160 }).withMessage('El área no es válida'),
+  body('empleadosInvitados').optional().isArray({ max: 500 }).withMessage('Los colaboradores invitados no son válidos'),
+  body('empleadosInvitados.*').isMongoId().withMessage('El colaborador invitado no es válido'),
   body('acuerdos').optional().isArray({ max: 100 }).withMessage('Los acuerdos no son válidos'),
   body('status').optional().isString().isLength({ max: 40 }).withMessage('El estado no es válido'),
   body('estado').optional().isString().isLength({ max: 40 }).withMessage('El estado no es válido'),
@@ -132,6 +153,8 @@ module.exports = {
   accountUnificationValidation,
   reunionValidation,
   updateTextValidation,
+  attendanceValidation,
+  agreementStatusValidation,
   updateReunionValidation,
   rescheduleWeeklyMeetingValidation,
   handleValidation
