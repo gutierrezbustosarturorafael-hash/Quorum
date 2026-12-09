@@ -8,7 +8,7 @@ No se accedio a MongoDB, Atlas, Railway, archivos de produccion ni credenciales 
 
 ## Railway y Atlas: requisitos externos
 
-- Backend: NODE_ENV=production, MONGODB_URI, JWT_SECRET (32 caracteres minimo), FRONTEND_URL (origen exacto), EMAIL_CREDENTIALS_ENCRYPTION_KEY (64 caracteres hex), TRUST_PROXY_HOPS=1, FORCE_HTTPS=true, HTTPS_PUBLIC_ORIGIN (origen HTTPS de API).
+- Backend: NODE_ENV=production, MONGODB_URI, JWT_SECRET (32 caracteres minimo), FRONTEND_URL (origen exacto), opcional CORS_ALLOWED_ORIGINS con otros orígenes separados por comas, EMAIL_CREDENTIALS_ENCRYPTION_KEY (64 caracteres hex), TRUST_PROXY_HOPS=1, FORCE_HTTPS=true, HTTPS_PUBLIC_ORIGIN (origen HTTPS de API). Para miquorum.org o www.miquorum.org se permite automáticamente el otro dominio equivalente.
 - Crear y adjuntar un volumen persistente en /app/uploads. UPLOADS_DIR=/app/uploads es opcional porque es el valor por defecto con Root Directory=backend. Si se usa otra ruta, UPLOADS_DIR y RAILWAY_VOLUME_MOUNT_PATH deben coincidir. No configurar manualmente RAILWAY_VOLUME_MOUNT_PATH para simular un volumen: Railway la inyecta al adjuntarlo. El arranque comprueba coincidencia y permisos, pero no demuestra la durabilidad del proveedor.
 - El archivo backend/railway.json configura inicio y healthcheck; adjuntar y verificar el recurso de volumen en Railway. No basta con un directorio del contenedor.
 - Antes de cambiar el montaje, copiar los archivos existentes al volumen. Un volumen vacio oculta los documentos anteriores hasta restaurarlos.

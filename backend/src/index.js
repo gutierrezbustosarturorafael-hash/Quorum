@@ -11,6 +11,7 @@ const { startWeeklyMeetingScheduler } = require('./services/weeklyMeetingSchedul
 
 const { uploadsRoot, initializeUploads } = require('./config/uploads');
 const { attachRequestId, logRequestError, logErrorDetails } = require('./utils/requestDiagnostics');
+const { buildAllowedOrigins } = require('./utils/allowedOrigins');
 const app = express();
 const PORT = process.env.PORT || 5000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -54,10 +55,7 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
 }
 
 // Orígenes explícitamente permitidos
-const allowedOrigins = [
-  ...(!isProduction ? ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:5173', 'http://127.0.0.1:5173'] : []),
-  process.env.FRONTEND_URL
-].filter(Boolean);
+const allowedOrigins = buildAllowedOrigins(process.env);
 
 if (process.env.NODE_ENV === 'production' && !process.env.FRONTEND_URL) {
   throw new Error('FRONTEND_URL debe estar configurado en producción');
@@ -73,7 +71,9 @@ app.use(cors({
     if (allowedOrigins.includes(origin)) return callback(null, true);
 
     // Rechazar cualquier otro origen
-    return callback(new Error(`Origen no permitido por CORS: ${origin}`));
+    const error = new Error(`Origen no permitido por CORS: ${origin}`);
+    error.statusCode = 403;
+    return callback(error);
   },
   credentials: true,
   allowedHeaders: ['Content-Type', 'X-Quorum-Request']
