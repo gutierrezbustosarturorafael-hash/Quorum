@@ -2082,22 +2082,26 @@ class EmpresaModel {
     return this.getEmpleadoProfile(empresaId, empleadoId);
   }
 
-  static async syncEmpleadoDirectivo(empleado) {
-    const empresa = await Empresa.findById(empleado.empresaId);
+  static async syncEmpleadoDirectivo(empleado, session = null, previousEmail = '') {
+    let companyQuery = Empresa.findById(empleado.empresaId);
+    if (session) companyQuery = companyQuery.session(session);
+    const empresa = await companyQuery;
     if (!empresa) {
       const error = new Error('No se encontró la empresa vinculada.');
       error.statusCode = 404;
       throw error;
     }
     const email = String(empleado.email || '').trim().toLowerCase();
+    const oldEmail = String(previousEmail || '').trim().toLowerCase();
     const emailIndex = empresa.directivos.findIndex(
-      directivo => String(directivo.email || '').trim().toLowerCase() === email
+      directivo => String(directivo.empleadoId || '') === String(empleado._id)
+        || [email, oldEmail].includes(String(directivo.email || '').trim().toLowerCase())
     );
 
     if (empleado.rol !== 'directivo') {
       if (emailIndex !== -1) {
         empresa.directivos.splice(emailIndex, 1);
-        await empresa.save();
+        await empresa.save(session ? { session } : undefined);
       }
       return;
     }
@@ -2107,7 +2111,8 @@ class EmpresaModel {
       .map(normalizeArea)
       .filter(Boolean))];
     const areaIndex = empresa.directivos.findIndex(directivo => {
-      if (String(directivo.email || '').trim().toLowerCase() === email) return false;
+      if (String(directivo.empleadoId || '') === String(empleado._id)
+        || [email, oldEmail].includes(String(directivo.email || '').trim().toLowerCase())) return false;
       const otherManagedAreas = [...new Set([
         directivo.area,
         ...(directivo.areasACargo || [])
@@ -2141,7 +2146,7 @@ class EmpresaModel {
     } else {
       empresa.directivos.push(directorData);
     }
-    await empresa.save();
+    await empresa.save(session ? { session } : undefined);
   }
 
   static async getEmpleadoProfile(empresaId, empleadoId) {
@@ -2254,6 +2259,13 @@ class EmpresaModel {
       const error = new Error('Selecciona una subárea registrada por el responsable de tu departamento.');
       error.statusCode = 400;
       throw error;
+    }
+    if (profile.email !== undefined) {
+      const email = String(profile.email || '').trim().toLowerCase();
+      if (email !== String(empleado.email || '').trim().toLowerCase()) {
+        await this.updateEmployeeLoginEmail(empresaId, empleadoId, email);
+        empleado.email = email;
+      }
     }
     empleado.nombre = String(profile.nombre || '').trim();
     empleado.rol = rol;
@@ -3156,6 +3168,111 @@ class EmpresaModel {
       }
       await reunion.save(); return reunion;
     } catch (error) { console.error('Error en updateReunion:', error.message); throw error; }
+  }
+
+  static async updateEmployeeLoginEmail(empresaId, empleadoId, emailValue) {
+    const email = String(emailValue || '').trim().toLowerCase();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      const error = new Error('Ingresa un correo electrónico válido.');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        const empleado = await Empleado.findOne({ _id: empleadoId, empresaId }).session(session);
+        if (!empleado) {
+          const error = new Error('No se encontró una cuenta de colaborador de esta empresa.');
+          error.statusCode = 404;
+          throw error;
+        }
+        const currentEmail = String(empleado.email || '').trim().toLowerCase();
+        if (email === currentEmail) return;
+
+        const identityId = empleado.identityId ? String(empleado.identityId) : '';
+        let linkedEmployees = [empleado];
+        let identity = null;
+        if (identityId) {
+          identity = await EmpleadoCuenta.findById(empleado.identityId).session(session);
+          if (!identity || String(identity.email || '').trim().toLowerCase() !== currentEmail) {
+            const error = new Error('No se pudo verificar la cuenta de acceso vinculada. Contacta al responsable de Quorum.');
+            error.statusCode = 409;
+            throw error;
+          }
+          linkedEmployees = await Empleado.find({ identityId: empleado.identityId }).session(session);
+          if (!linkedEmployees.some(item => String(item._id) === String(empleado._id))) {
+            linkedEmployees.push(empleado);
+          }
+          if (linkedEmployees.some(item => String(item.email || '').trim().toLowerCase() !== currentEmail)) {
+            const error = new Error('Los perfiles vinculados tienen correos distintos. Contacta al responsable de Quorum antes de cambiarlos.');
+            error.statusCode = 409;
+            throw error;
+          }
+        } else if (empleado.tieneCuenta) {
+          const error = new Error('No se pudo verificar la cuenta de acceso vinculada. Contacta al responsable de Quorum.');
+          error.statusCode = 409;
+          throw error;
+        }
+
+        const identityAtEmail = await EmpleadoCuenta.findOne({ email }).session(session);
+        if (identityAtEmail && String(identityAtEmail._id) !== identityId) {
+          const error = new Error('Ese correo ya está asociado a otra cuenta de acceso.');
+          error.statusCode = 409;
+          throw error;
+        }
+        const organizerAccountAtEmail = await Usuario.findOne({ email })
+          .select('identityId')
+          .session(session)
+          .lean();
+        if (organizerAccountAtEmail
+          && (!identityId || String(organizerAccountAtEmail.identityId || '') !== identityId)) {
+          const error = new Error('Ese correo ya está asociado a otra cuenta de Quorum.');
+          error.statusCode = 409;
+          throw error;
+        }
+
+        for (const linkedEmployee of linkedEmployees) {
+          const duplicate = await Empleado.exists({
+            empresaId: linkedEmployee.empresaId,
+            email,
+            _id: { $ne: linkedEmployee._id }
+          }).session(session);
+          if (duplicate) {
+            const error = new Error('Ese correo ya está registrado en uno de los directorios vinculados.');
+            error.statusCode = 409;
+            throw error;
+          }
+        }
+
+        if (identity) {
+          identity.email = email;
+          await identity.save({ session });
+        }
+        for (const linkedEmployee of linkedEmployees) {
+          linkedEmployee.email = email;
+          await linkedEmployee.save({ session });
+          await this.syncEmpleadoDirectivo(linkedEmployee, session, currentEmail);
+        }
+        if (identityId) {
+          await Usuario.updateMany(
+            { identityId: empleado.identityId },
+            { $set: { email } },
+            { session }
+          );
+        }
+        empleado.email = email;
+      });
+    } catch (error) {
+      if (error.code === 11000) {
+        const conflict = new Error('Ese correo ya está asociado a otra cuenta de Quorum.');
+        conflict.statusCode = 409;
+        throw conflict;
+      }
+      throw error;
+    } finally {
+      await session.endSession();
+    }
   }
 
   static async updateMeetingAttendance(empresaId, reunionId, attendance) {

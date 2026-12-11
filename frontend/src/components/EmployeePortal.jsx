@@ -2144,7 +2144,7 @@ const EmployeePortal = ({ companyId }) => {
                           <Form.Range
                             min="0"
                             max="100"
-                            step="5"
+                            step="1"
                             value={areaObjectiveDraft.progreso}
                             onChange={event => setAreaObjectiveDraft(current => ({ ...current, progreso: Number(event.target.value) }))}
                           />
@@ -2617,7 +2617,7 @@ const EmployeePortal = ({ companyId }) => {
                   <Form.Range
                     min="0"
                     max="100"
-                    step="5"
+                    step="1"
                     value={personalObjectiveDraft.progreso}
                     onChange={event => setPersonalObjectiveDraft(current => ({ ...current, progreso: Number(event.target.value) }))}
                   />

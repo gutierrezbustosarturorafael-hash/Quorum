@@ -1017,7 +1017,17 @@ const Settings = ({
                       <td>{isEditing
                         ? <Form.Control aria-label="Nombre del colaborador" value={employeeDraft.nombre} onChange={event => setEmployeeDraft(current => ({ ...current, nombre: event.target.value }))} />
                         : empleado.nombre || 'Perfil pendiente'}</td>
-                      <td>{empleado.email}</td>
+                      <td>{isEditing
+                        ? (
+                          <Form.Control
+                            type="email"
+                            aria-label="Correo electrónico del colaborador"
+                            value={employeeDraft.email}
+                            onChange={event => setEmployeeDraft(current => ({ ...current, email: event.target.value }))}
+                            required
+                          />
+                        )
+                        : empleado.email}</td>
                       <td>{empleado.tieneCuenta ? 'Activa' : 'Pendiente de registro'}</td>
                       <td>{isEditing ? (
                         <Form.Select
@@ -1171,6 +1181,7 @@ const Settings = ({
                                 setEditingEmployeeId(employeeId);
                                 setEmployeeDraft({
                                   nombre: empleado.nombre || '',
+                                  email: empleado.email || '',
                                   rol: empleado.rol || '',
                                   area: empleado.area || '',
                                   areasACargo: (empleado.areasACargo || []).filter(area => area !== empleado.area),
@@ -1323,7 +1334,7 @@ const Settings = ({
                   <Form.Range
                     min="0"
                     max="100"
-                    step="5"
+                    step="1"
                     value={managedObjectiveDraft.progreso}
                     onChange={event => setManagedObjectiveDraft(current => ({ ...current, progreso: Number(event.target.value) }))}
                   />
