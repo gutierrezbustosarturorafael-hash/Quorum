@@ -9,6 +9,7 @@ test('multipart uploads enforce limits, reject unsupported files and clean only 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'quorum-upload-test-'));
   process.env.UPLOADS_DIR = root;
   t.after(() => fs.rm(root, { recursive: true, force: true }));
+  assert.doesNotThrow(() => require('../src/routes/empresaRoutes'));
   const { createUpload, withUploadedFileCleanup, moveUploadedFile, cleanupUploadedFiles } = require('../src/utils/uploadFiles');
   const upload = require('../src/middleware/meetingUpload').single('archivo');
   const submit = (middleware, name, mime, content) => new Promise((resolve, reject) => {
