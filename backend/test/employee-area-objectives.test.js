@@ -25,7 +25,12 @@ test('directivos without legacy leadership flags can see and manage indicators i
       { nombre: 'Meta general', tipoArea: 'general', areasInvolucradas: [], toObject() { return { ...this }; } }
     ]
   };
-  mock.method(Empresa, 'findById', () => queryResult(company));
+  mock.method(Empresa, 'findById', () => ({
+    select: fields => {
+      assert.match(fields, /\bdepartamentos\b/);
+      return Promise.resolve(company);
+    }
+  }));
   mock.method(Empleado, 'find', () => ({
     select: () => ({ lean: async () => [] })
   }));

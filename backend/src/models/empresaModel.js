@@ -2155,7 +2155,7 @@ class EmpresaModel {
       || employeeProfile.asignacionConfirmada === false) {
       return [];
     }
-    const company = await Empresa.findById(empresaId).select('objetivos directivos subareasRegistradas');
+    const company = await Empresa.findById(empresaId).select('objetivos departamentos directivos subareasRegistradas');
     if (!company) return [];
     const isManager = this.isEmployeeAreaManager(employeeProfile);
     const scopedAreas = isManager
