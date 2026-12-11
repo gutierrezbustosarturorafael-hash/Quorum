@@ -251,7 +251,7 @@ class ApiService {
   static async uploadEmployeeMeetingSpreadsheet(meetingId, files) {
     const formData = new FormData();
     (Array.isArray(files) ? files : [files]).forEach(file => formData.append('archivo', file));
-    const response = await fetch(`${API_URL}/employee/meetings/${meetingId}/spreadsheets`, {
+    const response = await fetch(`${API_URL}/employee/meetings/${meetingId}/documents`, {
       method: 'POST',
       headers: { 'X-Quorum-Request': '1' },
       credentials: 'include',
@@ -292,7 +292,7 @@ class ApiService {
 
   static async deleteEmployeeMeetingSpreadsheet(meetingId, documentId) {
     try {
-      return await this.request(`/employee/meetings/${meetingId}/spreadsheets/${documentId}`, {
+      return await this.request(`/employee/meetings/${meetingId}/documents/${documentId}`, {
         method: 'DELETE',
       });
     } catch (error) {

@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { MEETING_STATUSES, normalizeMeetingStatus } = require('../utils/meetingStatus');
 const { encryptPassword, decryptPassword } = require('../utils/smtpCredentials');
+const { allowedEmployeeMeetingDocumentTypes } = require('../utils/employeeMeetingDocument');
 
 // ============================================================
 // SCHEMAS
@@ -535,10 +536,10 @@ class EmpresaModel {
         categoriaEmpleado: category,
         documentos: (meeting.documentos || []).filter(documento => {
           const type = String(documento.tipo || '').toUpperCase();
-          return type === 'PDF' || (
-            ['XLS', 'XLSX', 'XLSB'].includes(type)
-            && normalizeArea(documento.area) === normalizeArea(employeeProfile.area)
-          );
+          const sameArea = normalizeArea(documento.area) === normalizeArea(employeeProfile.area);
+          return documento.origen === 'empleado'
+            ? sameArea
+            : type === 'PDF' || (allowedEmployeeMeetingDocumentTypes.includes(type) && sameArea);
         }),
         imagenesParticipantes: (meeting.imagenesParticipantes || [])
           .filter(image => String(image.empleadoId) === employeeId)
@@ -730,12 +731,12 @@ class EmpresaModel {
     if (!documento
       || documento.origen !== 'empleado'
       || String(documento.empleadoId || '') !== String(employeeProfile._id)) {
-      const error = new Error('Solo puedes eliminar los archivos Excel que tú subiste.');
+      const error = new Error('Solo puedes eliminar los documentos que tú subiste.');
       error.statusCode = 403;
       throw error;
     }
-    if (!['XLS', 'XLSX', 'XLSB'].includes(String(documento.tipo || '').toUpperCase())) {
-      const error = new Error('Solo puedes eliminar documentos Excel que tú subiste.');
+    if (!allowedEmployeeMeetingDocumentTypes.includes(String(documento.tipo || '').toUpperCase())) {
+      const error = new Error('Solo puedes eliminar documentos permitidos que tú subiste.');
       error.statusCode = 400;
       throw error;
     }

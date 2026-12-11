@@ -1,19 +1,11 @@
-const path = require('path');
 const { createUpload } = require('../utils/uploadFiles');
-
-const allowedMimeTypes = new Set([
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.ms-excel',
-  'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
-  'application/octet-stream'
-]);
+const { isAllowedEmployeeMeetingDocument } = require('../utils/employeeMeetingDocument');
 
 module.exports = createUpload({
   limits: { fileSize: 15 * 1024 * 1024 },
   fileFilter: (req, file, callback) => {
-    const extension = path.extname(file.originalname).toLowerCase();
-    if (!['.xlsx', '.xls', '.xlsb'].includes(extension) || !allowedMimeTypes.has(file.mimetype)) {
-      const error = new Error('Solo puedes subir hojas de cálculo Excel (.xlsx, .xls o .xlsb).');
+    if (!isAllowedEmployeeMeetingDocument(file.originalname, file.mimetype)) {
+      const error = new Error('Solo se aceptan documentos PDF, Word o Excel.');
       error.statusCode = 400;
       return callback(error);
     }

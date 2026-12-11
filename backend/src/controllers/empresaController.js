@@ -17,6 +17,7 @@ const sessions = require('../services/sessions');
 const { setSessionCookie, clearSessionCookies } = require('../utils/authCookies');
 const { logRequestError } = require('../utils/requestDiagnostics');
 const detectConvocationImageFormat = require('../utils/convocationImage');
+const { allowedEmployeeMeetingDocumentTypes, getEmployeeMeetingDocumentType } = require('../utils/employeeMeetingDocument');
 
 const getStoredMeetingDocumentPath = documento => {
   const meetingsRoot = path.resolve(uploadsRoot, 'reuniones');
@@ -1736,11 +1737,11 @@ class EmpresaController {
       }
       const files = req.files || (req.file ? [req.file] : []);
       if (!files.length) {
-        return res.status(400).json({ success: false, message: 'Selecciona uno o más archivos Excel (.xlsx, .xls o .xlsb).' });
+        return res.status(400).json({ success: false, message: 'Selecciona uno o más documentos PDF, Word o Excel.' });
       }
-      const extensions = files.map(file => path.extname(file.originalname).toLowerCase());
-      if (extensions.some(extension => !['.xlsx', '.xls', '.xlsb'].includes(extension))) {
-        return res.status(400).json({ success: false, message: 'Solo puedes subir hojas de cálculo Excel (.xlsx, .xls o .xlsb).' });
+      const documentTypes = files.map(file => getEmployeeMeetingDocumentType(file.originalname));
+      if (documentTypes.some(type => !allowedEmployeeMeetingDocumentTypes.includes(type))) {
+        return res.status(400).json({ success: false, message: 'Solo se aceptan documentos PDF, Word o Excel.' });
       }
       const profile = await EmpresaModel.getEmpleadoProfile(req.user.empresaId, req.user.employeeId);
       if (!profile || String(profile.empresaId) !== String(req.user.empresaId)) {
@@ -1756,7 +1757,7 @@ class EmpresaController {
       const documentsToAdd = [];
       for (let index = 0; index < files.length; index += 1) {
         const file = files[index];
-        const extension = extensions[index];
+        const extension = path.extname(file.originalname).toLowerCase();
         const safeName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${extension}`;
         savedFilePath = path.join(directory, safeName);
         await moveUploadedFile(file, savedFilePath);
@@ -1764,7 +1765,7 @@ class EmpresaController {
         documentsToAdd.push({
           area: profile.area,
           nombreArchivo: file.originalname,
-          tipo: extension.slice(1).toUpperCase(),
+          tipo: documentTypes[index],
           url: `/uploads/reuniones/${reunion._id}/${safeName}`,
           origen: 'empleado',
           empleadoId: profile._id,
@@ -1783,7 +1784,7 @@ class EmpresaController {
       res.status(201).json({
         success: true,
         data: documentos.map(documento => protectDocument(documento, req.user.empresaId, req.user.sid)),
-        message: `${documentos.length} archivo(s) Excel se agregaron a los documentos de tu área para esta reunión.`
+        message: `${documentos.length} documento(s) se agregaron a los documentos de tu área para esta reunión.`
       });
     } catch (error) {
       if (savedFilePath) savedFilePaths.push(savedFilePath);

@@ -98,8 +98,8 @@ router.post('/employee/managed-subareas', employeeAuth, employeeAssignmentAuth, 
 router.post('/employee/area-objectives', employeeAuth, employeeAssignmentAuth, EmpresaController.createEmployeeAreaObjective);
 router.put('/employee/area-objectives/:objectiveId', employeeAuth, employeeAssignmentAuth, EmpresaController.updateEmployeeAreaObjective);
 router.delete('/employee/area-objectives/:objectiveId', employeeAuth, employeeAssignmentAuth, EmpresaController.deleteEmployeeAreaObjective);
-router.post('/employee/meetings/:id/spreadsheets', employeeAuth, employeeAssignmentAuth, resourceLimits('upload', 20), uploadBudget, employeeSpreadsheetUpload.array('archivo', 20), withUploadedFileCleanup(EmpresaController.uploadEmployeeMeetingSpreadsheet));
-router.delete('/employee/meetings/:id/spreadsheets/:documentId', employeeAuth, employeeAssignmentAuth, EmpresaController.deleteEmployeeMeetingSpreadsheet);
+router.post(['/employee/meetings/:id/spreadsheets', '/employee/meetings/:id/documents'], employeeAuth, employeeAssignmentAuth, resourceLimits('upload', 20), uploadBudget, employeeSpreadsheetUpload.array('archivo', 20), withUploadedFileCleanup(EmpresaController.uploadEmployeeMeetingSpreadsheet));
+router.delete(['/employee/meetings/:id/spreadsheets/:documentId', '/employee/meetings/:id/documents/:documentId'], employeeAuth, employeeAssignmentAuth, EmpresaController.deleteEmployeeMeetingSpreadsheet);
 router.get('/employee/meetings/:id/spreadsheets/:documentId/indicators', employeeAuth, employeeAssignmentAuth, resourceLimits('preview', 20), EmpresaController.getEmployeeMeetingSpreadsheetInsights);
 router.post('/employee/meetings/:id/images', employeeAuth, employeeAssignmentAuth, resourceLimits('upload', 20), uploadBudget, employeeMeetingImageUpload, withUploadedFileCleanup(EmpresaController.uploadEmployeeMeetingImages));
 router.put('/employee/profile', employeeAuth, employeeAssignmentAuth, EmpresaController.completeEmployeeProfile);

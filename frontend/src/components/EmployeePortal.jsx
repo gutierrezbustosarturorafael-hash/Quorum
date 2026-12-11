@@ -336,11 +336,12 @@ const EmployeePortal = ({ companyId }) => {
 
   const uploadMeetingSpreadsheet = async (meeting, files) => {
     if (!authenticated || !files?.length) return;
-    const invalidFile = files.find(file => !['xlsx', 'xls', 'xlsb'].includes(file.name.toLowerCase().split('.').pop()));
+    const allowedExtensions = ['pdf', 'doc', 'docx', 'xlsx', 'xls', 'xlsb'];
+    const invalidFile = files.find(file => !allowedExtensions.includes(file.name.toLowerCase().split('.').pop()));
     if (invalidFile) {
       setSpreadsheetUploadErrors(current => ({
         ...current,
-        [meeting.id || meeting._id]: `"${invalidFile.name}" no es Excel. Solo puedes subir archivos .xlsx, .xls o .xlsb.`
+        [meeting.id || meeting._id]: `"${invalidFile.name}" no tiene un formato permitido. Usa PDF, Word o Excel.`
       }));
       return;
     }
@@ -367,7 +368,7 @@ const EmployeePortal = ({ companyId }) => {
     } catch (uploadError) {
       setSpreadsheetUploadErrors(current => ({
         ...current,
-        [meetingId]: uploadError.message || 'No se pudo subir el Excel. Inténtalo de nuevo.'
+        [meetingId]: uploadError.message || 'No se pudo subir el documento. Inténtalo de nuevo.'
       }));
     } finally {
       setUploadingSpreadsheetMeetingId('');
@@ -423,7 +424,7 @@ const EmployeePortal = ({ companyId }) => {
     const meetingId = String(meeting._id || meeting.id);
     const documentId = String(document._id || '');
     if (!authenticated || !documentId
-      || !window.confirm(`¿Eliminar "${document.nombreArchivo || 'este Excel'}" de la reunión?`)) return;
+      || !window.confirm(`¿Eliminar "${document.nombreArchivo || 'este documento'}" de la reunión?`)) return;
     setDeletingSpreadsheetDocumentId(documentId);
     setSpreadsheetUploadErrors(current => ({ ...current, [meetingId]: '' }));
     try {
@@ -432,7 +433,7 @@ const EmployeePortal = ({ companyId }) => {
     } catch (deleteError) {
       setSpreadsheetUploadErrors(current => ({
         ...current,
-        [meetingId]: deleteError.message || 'No se pudo eliminar el Excel.'
+        [meetingId]: deleteError.message || 'No se pudo eliminar el documento.'
       }));
     } finally {
       setDeletingSpreadsheetDocumentId('');
@@ -1280,15 +1281,15 @@ const EmployeePortal = ({ companyId }) => {
                   >
                     {String(document.tipo || '').toUpperCase() === 'PDF'
                       ? <>Abrir presentación <ArrowUpRight size={15} /></>
-                      : <><FileSpreadsheet size={15} /> {document.nombreArchivo || 'Excel del área'}{document.nombreCargador ? ` · ${document.nombreCargador}` : ''}</>}
+                      : <><FileText size={15} /> {document.nombreArchivo || 'Documento del área'}{document.nombreCargador ? ` · ${document.nombreCargador}` : ''}</>}
                   </Button>
                   {canDeleteDocument && (
                     <Button
                       type="button"
                       size="sm"
                       variant="outline-danger"
-                      aria-label={`Eliminar ${document.nombreArchivo || 'Excel'}`}
-                      title="Eliminar mi Excel"
+                      aria-label={`Eliminar ${document.nombreArchivo || 'documento'}`}
+                      title="Eliminar mi documento"
                       onClick={() => deleteMeetingSpreadsheet(meeting, document)}
                       disabled={deletingSpreadsheetDocumentId === String(document._id)}
                     >
@@ -1306,13 +1307,13 @@ const EmployeePortal = ({ companyId }) => {
           <div className="employee-meeting-documents mt-3">
             <Form.Group className="w-100">
               <Form.Label className="small fw-semibold mb-1">
-                <FileSpreadsheet size={15} className="me-1" />
-                Subir Excel de {portal.profile.area} (máximo 15 MB)
+                <FileText size={15} className="me-1" />
+                Subir documentos de {portal.profile.area} (máximo 15 MB cada uno)
               </Form.Label>
               <Form.Control
                 type="file"
                 multiple
-                accept=".xlsx,.xls,.xlsb,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.ms-excel.sheet.binary.macroEnabled.12"
+                accept=".pdf,.doc,.docx,.xlsx,.xls,.xlsb,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.ms-excel.sheet.binary.macroEnabled.12"
                 disabled={uploadingSpreadsheetMeetingId === meetingId}
                 onChange={event => {
                   const files = Array.from(event.target.files || []);
@@ -1324,7 +1325,7 @@ const EmployeePortal = ({ companyId }) => {
                 }}
               />
               <Form.Text className="text-muted">
-                Selecciona uno o varios Excel y pulsa «Subir documentos» para confirmar la carga.
+                Selecciona uno o varios archivos PDF, Word o Excel y pulsa «Subir documentos». Para imágenes, usa el control de imágenes de la reunión.
               </Form.Text>
             </Form.Group>
             {pendingSpreadsheetFiles[meetingId]?.length > 0 && (
@@ -1339,7 +1340,7 @@ const EmployeePortal = ({ companyId }) => {
                   onClick={() => uploadMeetingSpreadsheet(meeting, pendingSpreadsheetFiles[meetingId])}
                   disabled={uploadingSpreadsheetMeetingId === meetingId}
                 >
-                  <FileSpreadsheet size={15} className="me-1" />Subir documentos
+                  <FileText size={15} className="me-1" />Subir documentos
                 </Button>
                 <Button
                   type="button"

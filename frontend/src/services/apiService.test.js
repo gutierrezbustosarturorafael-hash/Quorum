@@ -20,13 +20,13 @@ describe('cookie session API', () => {
     expect(JSON.parse(fetch.mock.calls[4][1].body)).toEqual({ nombre: 'Persona' });
     expect(JSON.parse(fetch.mock.calls[6][1].body)).toEqual({ type: 'employee' });
   });
-  it('uploads employee spreadsheets with cookie session and correct resource ids', async () => {
+  it('uploads employee documents with cookie session and correct resource ids', async () => {
     const fetch = vi.fn(async () => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => ({ success: true }) }));
     vi.stubGlobal('fetch', fetch);
     const file = new File(['dummy'], 'indicadores.xlsx');
     await ApiService.uploadEmployeeMeetingSpreadsheet('meeting-id', file);
     const [url, options] = fetch.mock.calls[0];
-    expect(url).toContain('/employee/meetings/meeting-id/spreadsheets');
+    expect(url).toContain('/employee/meetings/meeting-id/documents');
     expect(options.credentials).toBe('include');
     expect(options.body.get('archivo')).toBe(file);
   });
